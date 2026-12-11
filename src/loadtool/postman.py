@@ -142,7 +142,9 @@ def _slug_name(parts: list[str]) -> str:
     return re.sub(r"[^a-z0-9]+", "_", "_".join(parts).lower()).strip("_") or "request"
 
 
-def build_preview(collection_json: dict, env_json: dict | None = None) -> ImportPreview:
+def build_preview(collection_json: dict, env_json: dict | None = None,
+                  taken: Iterable[str] = ()) -> ImportPreview:
+    """``taken``: names a new secret variable must not get (already in use elsewhere)."""
     info = collection_json.get("info") or {}
     schema = str(info.get("schema", ""))
     if "v2.1.0" not in schema and "v2.0.0" not in schema:
@@ -155,7 +157,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
     if env_json:
         variables.update(env_values(env_json))
 
-    mapper = SecretMapper(variables)
+    mapper = SecretMapper(variables, taken)
     items: list[ImportItem] = []
     used: set[str] = set()
     scripts = [0]

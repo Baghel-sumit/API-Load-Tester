@@ -168,3 +168,11 @@ def test_v200_schema_accepted():
     c = col([r("a")])
     c["info"]["schema"] = "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
     assert build_preview(c).items[0].name == "a"
+
+
+def test_taken_names_are_not_reused_for_secrets():
+    p = build_preview(load("rider.postman_collection.json"), load("dev.postman_environment.json"),
+                      taken={"AUTH_TOKEN"})
+    by = {i.name: i for i in p.items}
+    assert by["vendor_create_order"].api["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN_2}"
+    assert p.variables["AUTH_TOKEN_2"] == "abc.def.ghi" and "AUTH_TOKEN" not in p.variables

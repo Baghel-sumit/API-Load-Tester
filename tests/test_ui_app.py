@@ -392,6 +392,38 @@ def test_curl_import_does_not_shadow_another_collections_variable(tmp_path):
         assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN_2"}).json() == {"value": "curl-tok"}
 
 
+def test_postman_import_does_not_replace_curl_token(c, f, tmp_path):
+    c.post("/api/import/curl", json={"file": f, "curl": "curl https://h.test/x -H 'Authorization: curl-tok'"})
+    coll, env = load_fixture("rider.postman_collection.json"), load_fixture("dev.postman_environment.json")
+    prev = c.post("/api/import/preview", json={"collection": coll, "env": env}).json()
+    item = next(i for i in prev["items"] if i["name"] == "vendor_create_order")
+    assert item["api"]["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN_2}"
+    ids = [i["id"] for i in prev["items"] if not i["skipped"]]
+    out = c.post("/api/import", json={"collection": coll, "env": env, "file": prev["suggested_file"], "selected": ids}).json()["file"]
+    assert "Bearer ${AUTH_TOKEN_2}" in (tmp_path / "c" / out).read_text()   # same name as the preview
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).json() == {"value": "curl-tok"}
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN_2"}).json() == {"value": "abc.def.ghi"}
+
+
+def test_postman_import_does_not_take_a_shell_variable_name(tmp_path):
+    app = create_app(tmp_path / "c", tmp_path / "r", "k6", "K", 8089, {"AUTH_TOKEN": "shell-tok"})
+    with TestClient(app, base_url="http://127.0.0.1:8089") as client:
+        c = api(client)
+        prev = c.post("/api/import/preview", json={"collection": load_fixture("rider.postman_collection.json")}).json()
+        item = next(i for i in prev["items"] if i["name"] == "vendor_create_order")
+        assert item["api"]["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN_2}"
+
+
+def test_curl_import_does_not_take_a_shell_variable_name(tmp_path):
+    # No collection uses the shell's AUTH_TOKEN yet; an imported AUTH_TOKEN would still shadow it.
+    app = create_app(tmp_path / "c", tmp_path / "r", "k6", "K", 8089, {"AUTH_TOKEN": "shell-tok"})
+    with TestClient(app, base_url="http://127.0.0.1:8089") as client:
+        c = api(client)
+        fb, _ = new_collection(c, "b")
+        body = c.post("/api/import/curl", json={"file": fb, "curl": "curl https://h.test/x -H 'Authorization: curl-tok'"}).json()
+        assert body["api"]["headers"]["Authorization"] == "${AUTH_TOKEN_2}" and body["variables"] == ["AUTH_TOKEN_2"]
+
+
 # ---- Variables unit ----------------------------------------------------------
 
 def test_variables_precedence_and_env_for():

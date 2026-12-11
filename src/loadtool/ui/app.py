@@ -131,9 +131,9 @@ def _validation_message(exc: RequestValidationError) -> str:
     return "; ".join(parts) or "invalid request"
 
 
-def _preview(collection: dict, env: dict | None) -> ImportPreview:
+def _preview(collection: dict, env: dict | None, taken: set[str]) -> ImportPreview:
     try:
-        return build_preview(collection, env)
+        return build_preview(collection, env, taken)
     except ConfigError:
         raise
     except (AttributeError, TypeError, KeyError, ValueError) as e:
@@ -319,6 +319,11 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
                 continue  # a broken or vanished file names nothing
         return names
 
+    def taken_var_names() -> set[str]:
+        # Names a new imported secret must not get: an in-memory value would outrank (or
+        # replace) the value a collection, this session or the launching shell relies on.
+        return used_by_any_collection() | variables.session_names() | set(shell_env)
+
     @app.post("/api/variables/reveal")
     def reveal_variable(body: RevealBody):
         # Only variables the UI deals with: never an arbitrary var from the launching shell.
@@ -338,13 +343,14 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
     # -- Postman import ----------------------------------------------------
     @app.post("/api/import/preview")
     def import_preview(body: PreviewBody):
-        return _preview(body.collection, body.env).to_json()
+        return _preview(body.collection, body.env, taken_var_names()).to_json()
 
     @app.post("/api/import")
     def import_collection(body: ImportBody):
         if not body.file.lower().endswith((".yaml", ".yml")):
             raise StoreError("imported collection file name must end in .yaml or .yml")
-        preview = _preview(body.collection, body.env)
+        # same taken names as the preview, so the file gets the names the user saw
+        preview = _preview(body.collection, body.env, taken_var_names())
         file = store.write_new(body.file, render_yaml(preview, body.selected))
         variables.set_imported(preview.variables)
         return {"file": file}
@@ -365,9 +371,7 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
             existing_names=[a["name"] for a in collection.raw_apis
                             if isinstance(a, dict) and isinstance(a.get("name"), str)],
             known_values={n: v for n in session if (v := variables.value(n)) is not None},
-            # any collection's names (this one's included): an in-memory value would outrank
-            # a shell value another collection relies on
-            taken_vars=used_by_any_collection() | session)
+            taken_vars=taken_var_names())
         variables.set_imported(result.variables)
         return {"api": result.api, "variables": sorted(result.variables),
                 "warnings": result.warnings}
