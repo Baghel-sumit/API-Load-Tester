@@ -59,8 +59,10 @@ Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop butto
   key order; if the file changed on disk meanwhile you're offered Reload or Overwrite.
 - **Variables** (`${VAR}`) are held in the server's memory only, never written to disk
   or browser storage. A value comes from (highest first): typed in the panel → loaded
-  from Postman this session → the shell `loadtool ui` was started from. Run is disabled
-  while a needed variable is missing. After a restart, **Load Postman environment**
+  from Postman this session → the shell `loadtool ui` was started from. The panel lists
+  every variable the open collection uses (including `defaults`), each with the APIs that
+  use it, whether or not any API is ticked; missing ones are red. Run is disabled only
+  while a variable used by a ticked API is missing. After a restart, **Load Postman environment**
   fills them in again from a Postman environment export (only variables the collection
   uses are kept). It can't restore values that came from the collection export itself:
   the Postman collection's own variables (its `variable` block) or the `AUTH_TOKEN*`

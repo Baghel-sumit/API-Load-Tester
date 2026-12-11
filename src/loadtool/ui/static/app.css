@@ -162,6 +162,7 @@ button.icon { padding: 2px 7px; }
 .vars { display: flex; flex-direction: column; gap: 5px; }
 .var-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; gap: 5px; align-items: center; }
 .var-row code { overflow: hidden; text-overflow: ellipsis; }
+.var-use { margin: -3px 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .var-row input.missing { border-color: var(--bad); }
 .var-row input.missing::placeholder { color: var(--bad); font-weight: 600; }
 

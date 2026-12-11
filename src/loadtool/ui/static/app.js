@@ -342,7 +342,6 @@
         onclick: (e) => e.stopPropagation(),
         onchange: (e) => {
           if (e.target.checked) S.ticked.add(raw.name); else S.ticked.delete(raw.name);
-          refreshNeeded();
           updateRunButton();
         },
       });
@@ -368,7 +367,7 @@
   function setAllTicks(on) {
     S.ticked = new Set(on ? validApis().map((a) => a.raw.name) : []);
     renderApiList();
-    refreshNeeded();
+    updateRunButton();
   }
 
   // ---- variables ----------------------------------------------------------------------
@@ -376,8 +375,9 @@
   async function refreshNeeded() {
     const seq = ++S.neededSeq;
     let vars = [];
-    if (S.file && S.col && !S.col.file_error && S.ticked.size) {
-      const r = await api('POST', '/api/variables/needed', { file: S.file, apis: [...S.ticked] });
+    if (S.file && S.col && !S.col.file_error) {
+      // Every variable the collection uses; each item lists the APIs that use it.
+      const r = await api('POST', '/api/variables/needed', { file: S.file });
       if (seq !== S.neededSeq) return;
       if (r.ok) vars = r.data.variables;
       else toast(errText(r), true);
@@ -436,7 +436,13 @@
     input.addEventListener('change', save);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
     const row = el('div', { class: 'var-row' }, el('code', { text: name, title: name }), input, btn);
-    return { row, input, btn };
+    const use = el('div', { class: 'var-use muted small' });
+    return { row, input, btn, use };
+  }
+
+  function usedByText(names) {
+    const shown = names.slice(0, 3).join(', ');
+    return `used by ${shown}${names.length > 3 ? ` +${names.length - 3} more` : ''}`;
   }
 
   function renderVars() {
@@ -450,11 +456,12 @@
       r.input.placeholder = v.set ? `•••••• (${SOURCE_LABEL[v.source] || v.source})` : 'missing';
       r.input.classList.toggle('missing', !v.set);
       if (r.input.type === 'password') r.btn.disabled = !v.set;
-      rows.push(r.row);
+      r.use.textContent = usedByText(v.apis);
+      r.use.title = v.apis.join(', ');
+      rows.push(r.row, r.use);
     }
     if (!rows.length) {
-      const msg = S.ticked.size ? 'The ticked APIs use no ${VARIABLES}.' : 'Tick APIs to see the ${VARIABLES} they need.';
-      rows.push(el('div', { class: 'muted small', text: msg }));
+      rows.push(el('div', { class: 'muted small', text: S.file ? 'This collection uses no variables.' : 'Open a collection to see its variables.' }));
     }
     box.replaceChildren(...rows);
   }
@@ -892,7 +899,7 @@
     const reasons = [];
     if (isRunning()) reasons.push('a run is in progress');
     if (!S.ticked.size) reasons.push('tick at least one API');
-    const missing = S.needed.filter((v) => !v.set).map((v) => v.name);
+    const missing = S.needed.filter((v) => !v.set && v.apis.some((n) => S.ticked.has(n))).map((v) => v.name);
     if (missing.length) reasons.push(`missing ${missing.length === 1 ? 'variable' : 'variables'} ${missing.join(', ')}`);
     if (isDirty()) reasons.push(`unsaved edits to ${S.form.kind === 'defaults' ? 'collection settings' : S.form.title()}: save or discard them first`);
     return reasons;

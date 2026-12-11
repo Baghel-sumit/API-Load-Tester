@@ -74,7 +74,8 @@ def test_variables_priority_and_masking(client):
     c.post(f"/api/collections/{f}/apis", json={"version": v, "api": {
         "name": "a", "method": "GET", "url": "https://h.test/a", "headers": {"A": "${TOKEN}", "B": "${OTHER}"}}})
     vs = c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"]
-    assert vs == [{"name": "OTHER", "set": False, "source": None}, {"name": "TOKEN", "set": True, "source": "shell"}]
+    assert vs == [{"name": "OTHER", "set": False, "source": None, "apis": ["a"]},
+                  {"name": "TOKEN", "set": True, "source": "shell", "apis": ["a"]}]
     c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [{"key": "token", "value": "pm", "enabled": True}]}})
     assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "pm"}
     # typed value differs from the literal source label "typed" so the masking check means something
@@ -247,9 +248,9 @@ def test_put_variables_204_and_empty_clears(client):
     r = c.put("/api/variables", json={"values": {"X": "1"}})
     assert r.status_code == 204 and r.content == b""
     needed = lambda: c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"]
-    assert needed() == [{"name": "X", "set": True, "source": "typed"}]
+    assert needed() == [{"name": "X", "set": True, "source": "typed", "apis": ["a"]}]
     c.put("/api/variables", json={"values": {"X": ""}})
-    assert needed() == [{"name": "X", "set": False, "source": None}]
+    assert needed() == [{"name": "X", "set": False, "source": None, "apis": ["a"]}]
 
 
 def test_needed_ignores_broken_and_unnamed_apis(client, tmp_path):
@@ -260,6 +261,26 @@ def test_needed_ignores_broken_and_unnamed_apis(client, tmp_path):
         "- {name: bad, method: FETCH, url: 'https://h.test/${C}'}\n")
     vs = c.post("/api/variables/needed", json={"file": "m.yaml", "apis": ["a", "bad", "zzz"]}).json()["variables"]
     assert [x["name"] for x in vs] == ["A"]
+
+
+def test_needed_without_apis_lists_whole_collection_with_users(client, tmp_path):
+    c = api(client)
+    (tmp_path / "c" / "m.yaml").write_text(
+        "defaults: {base_url: 'https://${HOST}'}\n"
+        "apis:\n- {name: a, method: GET, url: '/${A}', headers: {X: '${SHARED}'}}\n"
+        "- {name: b, method: GET, url: '/${B}', headers: {X: '${SHARED}'}}\n"
+        "- {name: bad, method: FETCH, url: '/${C}'}\n")
+    c.put("/api/variables", json={"values": {"A": "secret-a-value"}})
+    for body in ({"file": "m.yaml"}, {"file": "m.yaml", "apis": None}):
+        r = c.post("/api/variables/needed", json=body)
+        vs = {x["name"]: x for x in r.json()["variables"]}
+        assert sorted(vs) == ["A", "B", "HOST", "SHARED"]  # not C: its API is invalid
+        assert vs["A"]["apis"] == ["a"] and vs["B"]["apis"] == ["b"]
+        assert vs["SHARED"]["apis"] == ["a", "b"] and vs["HOST"]["apis"] == ["a", "b"]
+        assert vs["A"]["set"] is True
+        assert "secret-a-value" not in r.text
+    r = c.post("/api/variables/needed", json={"file": "m.yaml", "apis": ["b"]})
+    assert {x["name"]: x["apis"] for x in r.json()["variables"]} == {"B": ["b"], "HOST": ["b"], "SHARED": ["b"]}
 
 
 def test_postman_env_stores_only_used_vars(client):
@@ -279,7 +300,8 @@ def test_empty_postman_value_keeps_shell_value(client):
         {"key": "token", "value": "", "enabled": True}, {"key": "empty", "value": None, "enabled": True}]}})
     assert r.json() == {"loaded": 0}
     assert c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"] == [
-        {"name": "EMPTY", "set": False, "source": None}, {"name": "TOKEN", "set": True, "source": "shell"}]
+        {"name": "EMPTY", "set": False, "source": None, "apis": ["a"]},
+        {"name": "TOKEN", "set": True, "source": "shell", "apis": ["a"]}]
     assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "shell"}
 
 

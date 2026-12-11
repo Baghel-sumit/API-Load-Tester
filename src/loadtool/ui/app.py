@@ -61,7 +61,7 @@ class DefaultsBody(BaseModel):
 
 class NeededBody(BaseModel):
     file: str
-    apis: list[str]
+    apis: list[str] | None = None  # None: every valid API of the collection
 
 
 class ValuesBody(BaseModel):
@@ -301,9 +301,14 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
 
     @app.post("/api/variables/needed")
     def needed_variables(body: NeededBody):
+        apis = [a for a in store.load(body.file).apis
+                if a is not None and (body.apis is None or a.name in body.apis)]
+        users = {n: [a.name for a in apis if n in env_vars_used([a])]
+                 for n in sorted(env_vars_used(apis))}
         return {"variables": [
-            {"name": n, "set": variables.value(n) is not None, "source": variables.source(n)}
-            for n in sorted(used_by(body.file, body.apis))]}
+            {"name": n, "set": variables.value(n) is not None, "source": variables.source(n),
+             "apis": names}
+            for n, names in users.items()]}
 
     @app.put("/api/variables", status_code=204)
     def set_variables(body: ValuesBody):
