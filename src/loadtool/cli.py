@@ -158,7 +158,8 @@ def _sighup_to_sigterm(signum, frame) -> None:
 def ui(
     collections_dir: Path = typer.Argument(Path("collections"), metavar="[COLLECTIONS_DIR]",
                                            help="Folder of collection files (created if missing)."),
-    port: int = typer.Option(8089, "--port", help="Port on 127.0.0.1 (a free one if taken; 0 = any)."),
+    port: int = typer.Option(8089, "--port", min=0, max=65535,
+                             help="Port on 127.0.0.1 (a free one if taken; 0 = any)."),
     results_dir: Path = typer.Option(Path("results"), "--results-dir"),
     k6: str = typer.Option("k6", "--k6", help="Path to the k6 executable."),
     no_open: bool = typer.Option(False, "--no-open", help="Don't open a browser tab."),

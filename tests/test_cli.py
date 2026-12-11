@@ -310,3 +310,11 @@ def test_ui_sighup_becomes_sigterm(tmp_path, ui_calls, monkeypatch):
     monkeypatch.setattr(cli.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     handler(signal.SIGHUP, None)
     assert killed == [(os.getpid(), signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("port", ["-1", "65536", "99999999999999999999"])
+def test_ui_port_out_of_range_is_a_usage_error(tmp_path, ui_calls, port):
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", port, "--no-open"])
+    assert r.exit_code == 2, r.output
+    assert "Invalid value" in r.output and "Traceback" not in r.output
+    assert "port" not in ui_calls  # uvicorn never started

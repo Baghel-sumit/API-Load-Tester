@@ -54,10 +54,42 @@
   }
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+  // Exact numbers in API bodies: a JS number can't reproduce every JSON number text
+  // (100.0 prints as 100; integers above 2^53 get rounded), and editing an unrelated
+  // field must not change the request payload. Where the browser supports it, such
+  // numbers are kept as JSON.rawJSON(source), which JSON.stringify writes back verbatim.
+  const HAS_RAW_JSON = typeof JSON.rawJSON === 'function' && typeof JSON.isRawJSON === 'function';
+  const isRaw = (v) => HAS_RAW_JSON && JSON.isRawJSON(v);
+  function exactNumbers(key, value, ctx) {
+    if (HAS_RAW_JSON && typeof value === 'number' && ctx && typeof ctx.source === 'string'
+        && ctx.source !== String(value)) {
+      return JSON.rawJSON(ctx.source);
+    }
+    return value;
+  }
+  // rawJSON -> plain number everywhere (for fields the page reads as numbers).
+  function plainNumbers(v) {
+    if (isRaw(v)) return Number(v.rawJSON);
+    if (Array.isArray(v)) return v.map(plainNumbers);
+    if (v !== null && typeof v === 'object') {
+      const o = {};
+      for (const [k, x] of Object.entries(v)) o[k] = plainNumbers(x);
+      return o;
+    }
+    return v;
+  }
+  // A collection read with exact numbers kept only inside each API's body.
+  function exactBodies(data) {
+    const bodies = (data.apis || []).map((a) => (a && a.raw && typeof a.raw === 'object' && 'body' in a.raw ? a.raw.body : undefined));
+    const out = plainNumbers(data);
+    (out.apis || []).forEach((a, i) => { if (bodies[i] !== undefined) a.raw.body = bodies[i]; });
+    return out;
+  }
+  const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v), exactNumbers));
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  async function api(method, path, body) {
+  async function api(method, path, body, { exact = false } = {}) {
     const opts = { method, headers: { 'X-Loadtool-Key': KEY } };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
@@ -71,7 +103,9 @@
     }
     let data = null;
     if (res.status !== 204) {
-      try { data = await res.json(); } catch (e) { data = { error: `HTTP ${res.status}` }; }
+      try {
+        data = exact ? JSON.parse(await res.text(), exactNumbers) : await res.json();
+      } catch (e) { data = { error: `HTTP ${res.status}` }; }
     }
     return { ok: res.ok, status: res.status, data };
   }
@@ -234,12 +268,12 @@
     if (!S.file) {
       S.col = null;
     } else {
-      const r = await api('GET', colPath());
+      const r = await api('GET', colPath(), undefined, { exact: true });
       if (!r.ok) {
         S.col = null;
         toast(errText(r), true);
       } else {
-        S.col = r.data;
+        S.col = exactBodies(r.data);
       }
     }
     const valid = new Set(validApis().map((a) => a.raw.name));
@@ -359,8 +393,11 @@
     // revealed value while shown. Anything else is a typed value not yet saved.
     let shown = '';
     let revealed = false;
+    // Not inside a <form>; the autocomplete/data-* attributes keep browser and
+    // password-manager autofill/save prompts away from token values.
     const input = el('input', {
-      type: 'password', autocomplete: 'off', spellcheck: 'false',
+      type: 'password', autocomplete: 'new-password', spellcheck: 'false',
+      'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other',
       'aria-label': `Value of ${name}`,
       title: 'Type a value and press Enter. An empty value falls back to the Postman/shell value.',
     });
@@ -522,6 +559,9 @@
     const hasBodyFile = 'body_file' in orig;
     const body = el('textarea', { rows: 8, spellcheck: 'false', placeholder: '{ "key": "value" }' });
     body.value = orig.body === undefined || orig.body === null ? '' : JSON.stringify(orig.body, null, 2);
+    // Untouched body text keeps orig.body as loaded: a parse/stringify round trip would
+    // turn 100.0 into 100 and round integers above 2^53, changing the request payload.
+    const initialBody = body.value;
     const bodyErr = el('div', { class: 'parse-error' });
     const weight = el('input', { type: 'text', value: orig.weight ?? '', placeholder: '1', inputmode: 'decimal' });
     const timeout = el('input', { type: 'text', value: orig.timeout ?? '', placeholder: '30s' });
@@ -588,11 +628,13 @@
       setOrDelete(out, 'headers', hdr.length ? kvToObj(hdr, orig.headers) : undefined);
       if (NO_BODY.has(method.value)) {
         delete out.body;
+      } else if (!hasBodyFile && body.value === initialBody && orig.body !== undefined) {
+        out.body = orig.body;
       } else if (!hasBodyFile) {
         const t = body.value.trim();
         if (!t) delete out.body;
         else {
-          try { out.body = JSON.parse(t); } catch (e) { throw new Error(`Body is not valid JSON: ${e.message}`); }
+          try { out.body = JSON.parse(t, exactNumbers); } catch (e) { throw new Error(`Body is not valid JSON: ${e.message}`); }
         }
       }
       const w = weight.value.trim();
