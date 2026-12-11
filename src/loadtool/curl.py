@@ -1,0 +1,237 @@
+"""Parse a pasted curl command (typically Chrome "Copy as cURL (bash)") into a loadtool API mapping.
+
+Secret values (secret-named headers, ``-b`` cookies, secret-named query params) never appear in
+``CurlImport.api``: they are replaced by ``${AUTH_TOKEN…}`` references and returned in ``variables``.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shlex
+from dataclasses import dataclass, field
+from typing import Iterable, Mapping
+from urllib.parse import urlsplit
+
+from loadtool.config import METHODS, ConfigError
+from loadtool.postman import SECRET_NAME, SecretMapper, hide_query_secrets
+
+
+class CurlError(ConfigError):
+    """The input can't be imported; the message is user-facing."""
+
+
+@dataclass
+class CurlImport:
+    api: dict
+    variables: dict[str, str]
+    warnings: list[str] = field(default_factory=list)
+
+
+_DATA_OPTS = {"-d", "--data", "--data-raw", "--data-binary", "--data-ascii"}
+_VALUE_OPTS = _DATA_OPTS | {"--json", "-X", "--request", "-H", "--header", "-b", "--cookie",
+                            "-A", "--user-agent", "-e", "--referer", "--url", "-u", "--user"}
+_IGNORED_FLAGS = {"--compressed", "-k", "--insecure", "-L", "--location", "-s", "--silent",
+                  "-S", "--show-error", "-v", "--verbose", "-i", "--include", "--http1.1",
+                  "--http2", "--http1.0", "--http3", "--no-keepalive", "--globoff", "-g"}
+_IGNORED_VALUE_OPTS = {"-m", "--max-time", "--connect-timeout", "-o", "--output", "-w",
+                       "--write-out", "--retry", "-x", "--proxy", "-c", "--cookie-jar",
+                       "--resolve", "--retry-delay", "--max-redirs", "--cacert", "--cert",
+                       "--key", "-E", "--interface", "--retry-max-time", "--limit-rate"}
+_SHORT_WITH_VALUE = {o for o in _VALUE_OPTS | _IGNORED_VALUE_OPTS if len(o) == 2}
+_FLAG_GROUP = re.compile(r"^-[skLSvi]{2,}$")
+_ANSI_ESC = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
+_ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_VERSION_SEG = re.compile(r"^v\d+(\.\d+)*$", re.I)
+
+
+def _decode_ansi(m: re.Match) -> str:
+    def esc(e: re.Match) -> str:
+        c = e.group(1)
+        if c[0] in "xu" and len(c) > 1:
+            return chr(int(c[1:], 16))
+        return {"n": "\n", "t": "\t", "r": "\r"}.get(c, c if c in "\\'\"" else "\\" + c)
+    return shlex.quote(_ANSI_ESC.sub(esc, m.group(1)))
+
+
+def _tokenize(text: str) -> list[str]:
+    text = text.strip()
+    if text.startswith("$ "):
+        text = text[2:].lstrip()
+    text = re.sub(r"\\\r?\n", " ", text)
+    text = _ANSI_QUOTED.sub(_decode_ansi, text)
+    try:
+        tokens = shlex.split(text)
+    except ValueError as e:
+        raise CurlError(f"could not parse the command: {e}") from None
+    if not tokens or tokens[0] != "curl":
+        raise CurlError("paste a command that starts with curl")
+    return tokens[1:]
+
+
+def _name_from_url(url: str, existing: set[str]) -> str:
+    path = urlsplit(url).path
+    segs = [s for s in path.split("/") if s and not _VERSION_SEG.match(s) and not s.isdigit()]
+    name = re.sub(r"[^a-z0-9]+", "_", "_".join(segs[-3:]).lower()).strip("_") or "request"
+    cand, n = name, 1
+    while cand in existing:
+        n += 1
+        cand = f"{name}_{n}"
+    return cand
+
+
+def parse_curl(text: str, base_url: str | None = None,
+               existing_names: Iterable[str] = (),
+               known_values: Mapping[str, str] | None = None,
+               taken_vars: Iterable[str] = ()) -> CurlImport:
+    tokens = _tokenize(text)
+    warnings: list[str] = []
+
+    def warn(msg: str) -> None:
+        if msg not in warnings:
+            warnings.append(msg)
+
+    urls: list[str] = []
+    method: str | None = None
+    head = get_flag = False
+    data: list[tuple[str, str]] = []      # (option, value)
+    headers: list[tuple[str, str]] = []   # in order of appearance
+    json_flag = False
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if not tok.startswith("-") or tok == "-":
+            urls.append(tok)
+            continue
+        opt, value = tok, None
+        if tok.startswith("--"):
+            if "=" in tok:
+                opt, value = tok.split("=", 1)
+        elif len(tok) > 2 and tok[:2] in _SHORT_WITH_VALUE:
+            opt, value = tok[:2], tok[2:]
+        elif _FLAG_GROUP.match(tok):
+            warn(f"{tok} ignored")
+            continue
+
+        takes_value = opt in _VALUE_OPTS or opt in _IGNORED_VALUE_OPTS or opt in (
+            "-F", "--form", "--form-string", "--data-urlencode")
+        if takes_value and value is None:
+            if i >= len(tokens):
+                raise CurlError(f"option {opt} needs a value")
+            value = tokens[i]
+            i += 1
+
+        if opt in ("-F", "--form", "--form-string"):
+            raise CurlError("form data (-F) isn't supported — only JSON bodies can be imported")
+        if opt == "--data-urlencode":
+            raise CurlError("--data-urlencode isn't supported — only JSON bodies can be imported")
+        if opt in _DATA_OPTS or opt == "--json":
+            if opt != "--data-raw" and value.startswith("@"):
+                raise CurlError("data from a file (@…) isn't supported")
+            data.append((opt, value))
+            json_flag = json_flag or opt == "--json"
+        elif opt in ("-X", "--request"):
+            method = value.upper()
+        elif opt in ("-H", "--header"):
+            name, _, val = value.partition(":")   # "X;" / "X:" (no value) are skipped
+            name, val = name.strip(), val.strip()
+            if name and val:
+                headers.append((name, val))
+        elif opt in ("-b", "--cookie"):
+            if "=" in value:
+                headers.append(("Cookie", value))
+            else:
+                warn("cookie file (-b) not imported")
+        elif opt in ("-A", "--user-agent"):
+            headers.append(("User-Agent", value))
+        elif opt in ("-e", "--referer"):
+            headers.append(("Referer", value))
+        elif opt == "--url":
+            urls.append(value)
+        elif opt in ("-u", "--user"):
+            warn("basic auth (-u) not imported")
+        elif opt in ("-I", "--head"):
+            head = True
+        elif opt in ("-G", "--get"):
+            get_flag = True
+        elif opt in _IGNORED_FLAGS or opt in _IGNORED_VALUE_OPTS:
+            warn(f"{opt} ignored")
+        else:
+            warn(f"unknown option {opt} ignored")
+
+    if not urls:
+        raise CurlError("no URL found in the command")
+    if len(urls) > 1:
+        raise CurlError("more than one URL — import one request at a time")
+    url = urls[0]
+    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+        url = "https://" + url
+        warn("url: no scheme, prefixed https://")
+
+    # headers: merge duplicates (case-insensitive); cookies join with "; "
+    merged: dict[str, tuple[str, str]] = {}
+    for name, val in headers:
+        key = name.lower()
+        if key in merged:
+            old_name, old = merged[key]
+            merged[key] = (old_name, f"{old}; {val}" if key == "cookie" else val)
+        else:
+            merged[key] = (name, val)
+    if json_flag:
+        for name, val in (("Content-Type", "application/json"), ("Accept", "application/json")):
+            merged.setdefault(name.lower(), (name, val))
+
+    if head:
+        verb = "HEAD"
+    elif method:
+        verb = method
+    else:
+        verb = "POST" if data and not get_flag else "GET"
+    if verb not in METHODS:
+        raise CurlError(f"method {verb} not supported")
+
+    body = None
+    if data:
+        joined = "&".join(v for _, v in data)
+        if get_flag:
+            if joined:
+                url += ("&" if "?" in url else "?") + joined
+        elif verb not in ("GET", "HEAD") and joined.strip():
+            try:
+                body = json.loads(joined)
+            except ValueError:
+                raise CurlError("the body is not JSON — form and text bodies aren't supported") from None
+        elif joined.strip() and verb in ("GET", "HEAD"):
+            warn(f"body ignored for {verb}")
+
+    mapper = SecretMapper(dict(known_values or {}), taken_vars)
+    used: dict[str, str] = {}
+    orig_secret = mapper.secret
+
+    def secret(value: str) -> str:
+        ref = orig_secret(value)
+        used[ref[2:-1]] = value
+        return ref
+    mapper.secret = secret  # type: ignore[method-assign]
+
+    out_headers: dict[str, str] = {}
+    for name, val in merged.values():
+        if SECRET_NAME.search(name) and "{{" not in val and "${" not in val:
+            val = mapper.secret(val)
+        out_headers[name] = val
+    url = hide_query_secrets(url, mapper)
+
+    if base_url:
+        b = base_url.rstrip("/")
+        if url.startswith(b) and url[len(b):len(b) + 1] in ("", "/", "?", "#"):
+            rest = url[len(b):]
+            url = rest if rest.startswith("/") else "/" + rest
+
+    api: dict = {"name": _name_from_url(url, set(existing_names)),
+                 "method": verb, "url": url}
+    if out_headers:
+        api["headers"] = out_headers
+    if body is not None:
+        api["body"] = body
+    return CurlImport(api=api, variables=used, warnings=warnings)

@@ -16,7 +16,7 @@ from loadtool.config import METHODS, ConfigError
 from loadtool.store import _slug
 
 _VAR = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-_SECRET_HEADER = re.compile(r"(?i)authorization|token|api[-_]?key|secret|cookie")
+SECRET_NAME = re.compile(r"(?i)authorization|token|api[-_]?key|secret|cookie")
 _DYNAMIC = {
     "$guid": "{{uuid}}",
     "$randomUUID": "{{uuid}}",
@@ -66,9 +66,12 @@ def env_values(env_json: dict) -> dict[str, str]:
     return out
 
 
-class _Mapper:
-    def __init__(self, variables: dict[str, str]):
+class SecretMapper:
+    """Maps literal secrets to ${AUTH_TOKEN…} variables; names in ``taken`` are never reused."""
+
+    def __init__(self, variables: dict[str, str], taken: Iterable[str] = ()):
         self.variables = variables
+        self.taken = set(taken)
 
     def sub(self, text: str, field_name: str, warnings: list[str]) -> str:
         def repl(m: re.Match) -> str:
@@ -87,7 +90,7 @@ class _Mapper:
             if k.startswith("AUTH_TOKEN") and v == value:
                 return "${" + k + "}"
         name, n = "AUTH_TOKEN", 1
-        while name in self.variables:
+        while name in self.variables or name in self.taken:
             n += 1
             name = f"AUTH_TOKEN_{n}"
         self.variables[name] = value
@@ -120,7 +123,7 @@ def _count_scripts(events) -> int:
     return n
 
 
-def _hide_query_secrets(url: str, mapper: "_Mapper") -> str:
+def hide_query_secrets(url: str, mapper: "SecretMapper") -> str:
     """Replace literal values of secret-named query params with ${AUTH_TOKEN…}."""
     base, sep, query = url.partition("?")
     if not sep:
@@ -129,7 +132,7 @@ def _hide_query_secrets(url: str, mapper: "_Mapper") -> str:
     parts = []
     for param in query.split("&"):
         key, eq, value = param.partition("=")
-        if eq and value and _SECRET_HEADER.search(key) and "{{" not in value and "${" not in value:
+        if eq and value and SECRET_NAME.search(key) and "{{" not in value and "${" not in value:
             param = f"{key}={mapper.secret(value)}"
         parts.append(param)
     return base + "?" + "&".join(parts) + hsep + frag
@@ -152,7 +155,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
     if env_json:
         variables.update(env_values(env_json))
 
-    mapper = _Mapper(variables)
+    mapper = SecretMapper(variables)
     items: list[ImportItem] = []
     used: set[str] = set()
     scripts = [0]
@@ -194,7 +197,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
         if not url_raw or not isinstance(url_raw, str):
             skip = "no URL"
         else:
-            url = mapper.sub(_hide_query_secrets(url_raw.strip(), mapper), "url", warnings)
+            url = mapper.sub(hide_query_secrets(url_raw.strip(), mapper), "url", warnings)
             if not re.match(r"(https?://|\$\{|/)", url):
                 url = "https://" + url
                 warnings.append("url: no scheme, prefixed https://")
@@ -207,7 +210,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
                 continue
             key = str(h["key"])
             headers[key] = mapper.value(str(h.get("value") or ""), f"header {key}", warnings,
-                                        secret=bool(_SECRET_HEADER.search(key)))
+                                        secret=bool(SECRET_NAME.search(key)))
 
         if isinstance(auth, dict) and auth.get("type") not in (None, "noauth"):
             p, kind = _auth_params(auth), auth["type"]
