@@ -1,0 +1,38 @@
+# Example API file for loadtool. Copy it and edit.
+# Secrets come from environment variables: export VENDOR_TOKEN=... before running.
+
+defaults:
+  base_url: https://dev-api.example.com
+  headers:
+    Content-Type: application/json
+  # Response header that names the pod that served the request (optional).
+  # Add it in your service or ingress to get the per-pod table in the report.
+  pod_header: x-pod-name
+  # Refuse to run against these hosts unless --allow-blocked-host is passed.
+  blocked_hosts: ["*.prod.*", "api.example.com"]
+  # Optional pass/fail limits; breaching any makes loadtool exit with code 1.
+  thresholds:
+    p95_ms: 800
+    error_rate: 0.01
+
+apis:
+  - name: create_order
+    method: POST
+    url: /v1.0/store/channel/vendor/order
+    headers:
+      Authorization: "Bearer ${VENDOR_TOKEN}"
+    weight: 3                       # gets 3/4 of the total rate when run with rider_assigned
+    timeout: 10s
+    expect_status: [200, 201]
+    body:
+      trips:
+        - reference_id: "{{uuid}}"  # fresh value on every request
+          created_at: "{{timestamp_ms}}"
+          quantity: "{{random_int:1:5}}"
+          note: "loadtest-{{uuid}}"
+
+  - name: rider_assigned
+    method: GET
+    url: /v1.0/rider/orders/assigned-v2
+    headers:
+      Authorization: "${RIDER_TOKEN}"

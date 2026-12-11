@@ -22,3 +22,4 @@ where = ["src"]
 testpaths = ["tests"]
 
 pythonpath = ["tests"]
+markers = ["integration: runs real k6 against a local mock server"]
