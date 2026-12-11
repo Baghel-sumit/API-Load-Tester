@@ -1,6 +1,7 @@
 from helpers import make_api, make_file
 from loadtool.plan import build_run_plan
-from loadtool.safety import blocked_targets, confirmation_text, load_user_blocked_hosts
+from loadtool.safety import (blocked_targets, confirmation_text, load_user_blocked_hosts,
+                             target_hosts)
 
 
 def plan_hosts(hosts):
@@ -42,3 +43,12 @@ def test_env_var_host_is_resolved_for_blocking(monkeypatch):
     plan = build_run_plan(make_file(make_api("a", url="${BASE_URL}/v1/x")), ["a"], 10, 10)
     assert blocked_targets(plan, ["*.prod.example.com"]) == ["api.prod.example.com"]
     assert "Target: api.prod.example.com" in confirmation_text(plan)
+
+
+def test_hosts_resolved_from_given_env_not_os_environ(monkeypatch):
+    monkeypatch.setenv("BASEURL", "https://from-shell.test")
+    plan = build_run_plan(make_file(make_api("a", url="${BASEURL}/x")), ["a"], 10, 10)
+    env = {"BASEURL": "https://api.pidge.in"}
+    assert target_hosts(plan, env) == ["api.pidge.in"]
+    assert blocked_targets(plan, ["api.pidge.in"], env) == ["api.pidge.in"]
+    assert "Target: api.pidge.in" in confirmation_text(plan, env)

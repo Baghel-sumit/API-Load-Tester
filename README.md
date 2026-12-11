@@ -72,6 +72,7 @@ Hosts written as `${VAR}` are resolved for the confirmation screen and the
 |-------------|-------|
 | `{{uuid}}` | random UUID v4 |
 | `{{timestamp_ms}}` | current time in ms |
+| `{{timestamp_s}}` | current time in seconds |
 | `{{random_int:MIN:MAX}}` | integer in [MIN, MAX] |
 
 If a body value is *exactly* one placeholder (`"{{timestamp_ms}}"`), numbers are sent
@@ -127,6 +128,8 @@ over 15 minutes (large raw files).
 `apis.yaml` (your file as written — secrets still `${VAR}`), `summary.json`,
 `raw.json.gz` (every request) and `dashboard.html` (k6 charts over time; k6 skips it
 for very short runs).
+
+k6 is told not to record request URLs, so a token inside a URL is not written to `raw.json.gz`.
 
 ## Exit codes
 

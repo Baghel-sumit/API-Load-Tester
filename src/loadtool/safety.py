@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,24 +30,26 @@ def load_user_blocked_hosts(path: Path = USER_CONFIG) -> list[str]:
     return [str(h) for h in hosts]
 
 
-def _hosts(plan: RunPlan) -> list[str]:
-    """Target hostnames, with ${VAR} resolved from the environment (never written anywhere)."""
+def target_hosts(plan: RunPlan, env: Mapping[str, str] | None = None) -> list[str]:
+    """Target hostnames, with ${VAR} resolved from env (default os.environ; never written anywhere)."""
+    env = os.environ if env is None else env
     seen: list[str] = []
     for s in plan.scenarios:
-        url = ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), s.api.url)
+        url = ENV_RE.sub(lambda m: env.get(m.group(1), m.group(0)), s.api.url)
         host = (urlsplit(url).hostname or url).lower()
         if host not in seen:
             seen.append(host)
     return seen
 
 
-def blocked_targets(plan: RunPlan, patterns: Sequence[str]) -> list[str]:
+def blocked_targets(plan: RunPlan, patterns: Sequence[str],
+                    env: Mapping[str, str] | None = None) -> list[str]:
     pats = [p.lower() for p in patterns]
-    return sorted({h for h in _hosts(plan) if any(fnmatch.fnmatch(h, p) for p in pats)})
+    return sorted({h for h in target_hosts(plan, env) if any(fnmatch.fnmatch(h, p) for p in pats)})
 
 
-def confirmation_text(plan: RunPlan) -> str:
-    lines = [f"Target: {', '.join(_hosts(plan))}"]
+def confirmation_text(plan: RunPlan, env: Mapping[str, str] | None = None) -> str:
+    lines = [f"Target: {', '.join(target_hosts(plan, env))}"]
     total = 0
     for s in plan.scenarios:
         n = s.rate * plan.duration_s

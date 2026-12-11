@@ -57,3 +57,12 @@ def test_invalid_placeholder_in_nested_body_names_api():
 def test_mistyped_placeholders_rejected(s):
     with pytest.raises(ConfigError, match="unknown placeholder"):
         validate_placeholders(make_api(body={"v": s}))
+
+
+def test_timestamp_s_is_valid():
+    validate_placeholders(make_api(url="https://h.test/x?t={{timestamp_s}}"))
+
+
+def test_timestamp_s_takes_no_args():
+    with pytest.raises(ConfigError, match="takes no arguments"):
+        validate_placeholders(make_api(url="https://h.test/x?t={{timestamp_s:1}}"))

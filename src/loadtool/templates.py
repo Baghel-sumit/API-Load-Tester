@@ -13,7 +13,7 @@ from loadtool.config import ApiSpec, ConfigError
 
 ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_]+)((?::[^}:]*)*)\s*\}\}")
-PLACEHOLDERS = {"uuid", "timestamp_ms", "random_int"}
+PLACEHOLDERS = {"uuid", "timestamp_ms", "timestamp_s", "random_int"}
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -50,7 +50,7 @@ def _check_one(api: ApiSpec, name: str, arg_text: str) -> None:
     where = f"api '{api.name}'"
     if name not in PLACEHOLDERS:
         raise ConfigError(f"{where}: unknown placeholder '{name}' (use {sorted(PLACEHOLDERS)})")
-    if name in ("uuid", "timestamp_ms"):
+    if name in ("uuid", "timestamp_ms", "timestamp_s"):
         if args:
             raise ConfigError(f"{where}: {{{{{name}}}}} takes no arguments")
         return

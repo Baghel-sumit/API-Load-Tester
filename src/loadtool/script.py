@@ -28,6 +28,7 @@ function uuid4() {
 function phValue(name, args) {
   if (name === "uuid") return uuid4();
   if (name === "timestamp_ms") return Date.now();
+  if (name === "timestamp_s") return Math.floor(Date.now() / 1000);
   if (name === "random_int") {
     const parts = args.split(":").slice(1).map(Number);
     return parts[0] + Math.floor(Math.random() * (parts[1] - parts[0] + 1));
@@ -96,6 +97,8 @@ def generate_script(plan: RunPlan) -> str:
         "discardResponseBodies": True,
         "noConnectionReuse": new_conn,
         "noVUConnectionReuse": new_conn,
+        "systemTags": ["proto", "subproto", "status", "method", "name", "group", "check", "error",
+                       "error_code", "tls_version", "scenario", "service", "expected_response"],
         "scenarios": {
             s.key: {
                 "executor": "constant-arrival-rate",

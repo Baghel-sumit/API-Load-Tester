@@ -65,3 +65,13 @@ def test_k6_accepts_script(tmp_path):
     (tmp_path / "s.js").write_text(generate_script(PLAN_TWO))
     r = subprocess.run(["k6", "inspect", str(tmp_path / "s.js")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_url_not_a_system_tag():
+    opts = options_of(generate_script(PLAN_TWO))
+    assert "url" not in opts["systemTags"]
+    assert {"scenario", "status", "name", "method"} <= set(opts["systemTags"])
+
+
+def test_js_runtime_knows_timestamp_s():
+    assert 'name === "timestamp_s"' in generate_script(PLAN_TWO)
