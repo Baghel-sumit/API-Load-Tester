@@ -113,7 +113,7 @@ the editor as a new, unsaved API; it's written to the collection file only when 
   `api_key` / `apikey`, `secret` or `cookie` (any case), and of such query parameters, are
   replaced by `${AUTH_TOKEN}`, `${AUTH_TOKEN_2}`, … The values are kept in the server's
   memory like the other variables — never in the file. A new variable never takes a name
-  the collection already uses or this session already holds; a value the session already
+  any collection already uses or this session already holds; a value the session already
   holds under an `AUTH_TOKEN…` name reuses that name.
 - **URL:** when it starts with the collection's `base_url`, it's saved relative (`/v1/...`).
   The suggested name comes from the path (`/v1.0/rider/orders/active-task` →

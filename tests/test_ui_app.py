@@ -377,6 +377,21 @@ def test_curl_import_needs_a_readable_collection(c, tmp_path):
     assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).status_code == 404
 
 
+def test_curl_import_does_not_shadow_another_collections_variable(tmp_path):
+    # Collection A uses ${AUTH_TOKEN} (value from the shell); importing into B must not
+    # create an in-memory AUTH_TOKEN that would outrank the shell value for A's runs.
+    app = create_app(tmp_path / "c", tmp_path / "r", "k6", "K", 8089, {"AUTH_TOKEN": "shell-tok"})
+    with TestClient(app, base_url="http://127.0.0.1:8089") as client:
+        c = api(client)
+        new_collection(c, "a", {"name": "a", "method": "GET", "url": "https://h.test/a",
+                                "headers": {"Authorization": "${AUTH_TOKEN}"}})
+        fb, _ = new_collection(c, "b")
+        body = c.post("/api/import/curl", json={"file": fb, "curl": "curl https://h.test/x -H 'Authorization: curl-tok'"}).json()
+        assert body["api"]["headers"]["Authorization"] == "${AUTH_TOKEN_2}" and body["variables"] == ["AUTH_TOKEN_2"]
+        assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).json() == {"value": "shell-tok"}
+        assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN_2"}).json() == {"value": "curl-tok"}
+
+
 # ---- Variables unit ----------------------------------------------------------
 
 def test_variables_precedence_and_env_for():

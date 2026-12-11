@@ -365,7 +365,9 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
             existing_names=[a["name"] for a in collection.raw_apis
                             if isinstance(a, dict) and isinstance(a.get("name"), str)],
             known_values={n: v for n in session if (v := variables.value(n)) is not None},
-            taken_vars=used_by(body.file) | session)
+            # any collection's names (this one's included): an in-memory value would outrank
+            # a shell value another collection relies on
+            taken_vars=used_by_any_collection() | session)
         variables.set_imported(result.variables)
         return {"api": result.api, "variables": sorted(result.variables),
                 "warnings": result.warnings}
