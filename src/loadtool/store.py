@@ -13,7 +13,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError
 
-from loadtool.config import load_collection, validate_api_entry, validate_defaults
+from loadtool.config import Collection, load_collection, validate_api_entry, validate_defaults
 
 _SUFFIXES = (".yaml", ".yml", ".json")
 
@@ -92,6 +92,9 @@ class CollectionStore:
                if p.is_file() and not p.name.startswith(".")
                and p.suffix.lower() in _SUFFIXES]
         return sorted(out, key=lambda d: (d["name"], d["file"]))
+
+    def load(self, file: str) -> Collection:
+        return load_collection(self._existing(file))
 
     def read(self, file: str) -> dict:
         path = self._existing(file)

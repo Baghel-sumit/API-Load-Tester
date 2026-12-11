@@ -1,0 +1,273 @@
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from loadtool.ui.app import create_app
+from loadtool.ui.variables import Variables
+
+FIX = Path(__file__).parent / "fixtures" / "postman"
+
+
+def load_fixture(name):
+    return json.loads((FIX / name).read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def client(tmp_path):
+    app = create_app(tmp_path / "c", tmp_path / "r", "k6", "K", 8089, {"TOKEN": "shell"})
+    with TestClient(app, base_url="http://127.0.0.1:8089") as c:
+        yield c
+
+
+def api(client):
+    client.get("/?key=K")
+    client.headers["X-Loadtool-Key"] = "K"
+    return client
+
+
+def new_collection(c, name="v", api_entry=None):
+    f = c.post("/api/collections", json={"name": name}).json()["file"]
+    v = c.get(f"/api/collections/{f}").json()["version"]
+    if api_entry is not None:
+        v = c.post(f"/api/collections/{f}/apis", json={"version": v, "api": api_entry}).json()["version"]
+    return f, v
+
+
+# ---- brief tests -------------------------------------------------------------
+
+def test_index_requires_key(client):
+    assert client.get("/").status_code == 403
+    r = client.get("/?key=K", follow_redirects=False)
+    assert r.status_code == 303 and "lt_key=K" in r.headers["set-cookie"] and "samesite=strict" in r.headers["set-cookie"].lower()
+    assert 'content="K"' in client.get("/").text
+
+
+def test_api_needs_cookie_and_header(client):
+    client.get("/?key=K")
+    assert client.get("/api/collections").status_code == 403
+    assert client.get("/api/collections", headers={"X-Loadtool-Key": "K"}).status_code == 200
+
+
+def test_bad_host_and_cross_origin_rejected(client):
+    h = {"X-Loadtool-Key": "K"}; client.get("/?key=K")
+    assert client.get("/api/collections", headers={**h, "Host": "evil.test"}).status_code == 400
+    assert client.post("/api/collections", json={"name": "x"},
+                       headers={**h, "Origin": "http://evil.test"}).status_code == 403
+
+
+def test_collection_crud_and_conflict(client):
+    c = api(client)
+    f = c.post("/api/collections", json={"name": "rider"}).json()["file"]
+    v = c.get(f"/api/collections/{f}").json()["version"]
+    v2 = c.post(f"/api/collections/{f}/apis", json={"version": v, "api": {"name": "a", "method": "GET", "url": "https://h.test/a"}}).json()["version"]
+    assert c.put(f"/api/collections/{f}/apis/0", json={"version": v, "api": {"name": "a", "method": "GET", "url": "https://h.test/b"}}).status_code == 409
+    r = c.put(f"/api/collections/{f}/apis/0", json={"version": v2, "api": {"name": "a", "method": "FETCH", "url": "https://h.test/b"}})
+    assert r.status_code == 422 and "invalid method" in r.json()["error"]
+
+
+def test_variables_priority_and_masking(client):
+    c = api(client)
+    f = c.post("/api/collections", json={"name": "v"}).json()["file"]
+    v = c.get(f"/api/collections/{f}").json()["version"]
+    c.post(f"/api/collections/{f}/apis", json={"version": v, "api": {
+        "name": "a", "method": "GET", "url": "https://h.test/a", "headers": {"A": "${TOKEN}", "B": "${OTHER}"}}})
+    vs = c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"]
+    assert vs == [{"name": "OTHER", "set": False, "source": None}, {"name": "TOKEN", "set": True, "source": "shell"}]
+    c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [{"key": "token", "value": "pm", "enabled": True}]}})
+    assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "pm"}
+    # typed value differs from the literal source label "typed" so the masking check means something
+    c.put("/api/variables", json={"values": {"TOKEN": "typed-val"}})
+    c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [{"key": "token", "value": "pm2", "enabled": True}]}})
+    assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "typed-val"}
+    assert "typed-val" not in c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).text
+
+
+def test_import_creates_file_without_secrets(client, tmp_path):
+    c = api(client)
+    coll, env = load_fixture("rider.postman_collection.json"), load_fixture("dev.postman_environment.json")
+    prev = c.post("/api/import/preview", json={"collection": coll, "env": env}).json()
+    assert "abc.def.ghi" not in json.dumps(prev)
+    ids = [i["id"] for i in prev["items"] if not i["skipped"]]
+    f = c.post("/api/import", json={"collection": coll, "env": env, "file": prev["suggested_file"], "selected": ids}).json()["file"]
+    assert "abc.def.ghi" not in (tmp_path / "c" / f).read_text()
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).json() == {"value": "abc.def.ghi"}
+
+
+# ---- security ----------------------------------------------------------------
+
+def test_index_wrong_key_rejected_without_cookie(client):
+    r = client.get("/?key=nope", follow_redirects=False)
+    assert r.status_code == 403 and r.text == 'Open the URL printed by "loadtool ui".'
+    assert "set-cookie" not in r.headers
+    assert client.get("/").status_code == 403
+
+
+def test_cookie_is_httponly_root_path(client):
+    cookie = client.get("/?key=K", follow_redirects=False).headers["set-cookie"].lower()
+    assert "httponly" in cookie and "path=/" in cookie
+
+
+def test_api_header_alone_or_wrong_values_rejected(client):
+    assert client.get("/api/collections", headers={"X-Loadtool-Key": "K"}).status_code == 403
+    client.get("/?key=K")
+    assert client.get("/api/collections", headers={"X-Loadtool-Key": "KK"}).status_code == 403
+    client.cookies.set("lt_key", "bad")
+    assert client.get("/api/collections", headers={"X-Loadtool-Key": "K"}).status_code == 403
+
+
+def test_api_404_still_requires_key(client):
+    assert client.get("/api/nope").status_code == 403
+
+
+def test_localhost_host_and_origin_allowed(client):
+    c = api(client)
+    h = {"Host": "localhost:8089", "Origin": "http://localhost:8089"}
+    assert c.post("/api/collections", json={"name": "x"}, headers=h).status_code == 200
+    assert c.post("/api/collections", json={"name": "y"},
+                  headers={"Origin": "http://127.0.0.1:8089"}).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:9999", "localhost", "evil.test:8089",
+                                  "127.0.0.1:8089.evil.test"])
+def test_host_must_match_exactly(client, host):
+    assert client.get("/", headers={"Host": host}).status_code == 400
+    assert client.get("/static/app.js", headers={"Host": host}).status_code == 400
+
+
+@pytest.mark.parametrize("origin", ["null", "http://127.0.0.1:9999", "https://127.0.0.1:8089",
+                                    "http://localhost:8089.evil.test"])
+def test_foreign_origin_rejected_on_writes(client, origin):
+    c = api(client)
+    for method in ("POST", "PUT", "DELETE"):
+        r = c.request(method, "/api/variables", json={"values": {"X": "1"}}, headers={"Origin": origin})
+        assert r.status_code == 403, method
+
+
+def test_static_needs_no_key(client):
+    r = client.get("/static/index.html")
+    assert r.status_code == 200
+
+
+def test_files_need_cookie(client):
+    assert client.get("/files/run1/dashboard.html").status_code == 403
+    client.get("/?key=K")
+    assert client.get("/files/run1/dashboard.html").status_code == 404
+
+
+# ---- errors & endpoints ------------------------------------------------------
+
+def test_bad_body_is_readable_422(client):
+    c = api(client)
+    r = c.post("/api/collections", json={"nom": "x"})
+    assert r.status_code == 422 and isinstance(r.json()["error"], str) and "name" in r.json()["error"]
+    r = c.post("/api/collections", content=b"not json", headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and isinstance(r.json()["error"], str)
+
+
+def test_path_traversal_rejected(client):
+    c = api(client)
+    assert c.get("/api/collections/..%2Fpyproject.toml").status_code in (404, 422)
+    r = c.get("/api/collections/.hidden.yaml")
+    assert r.status_code == 422 and "invalid collection file name" in r.json()["error"]
+
+
+def test_list_read_delete_and_defaults(client):
+    c = api(client)
+    f, v = new_collection(c, "Rider", {"name": "a", "method": "GET", "url": "https://h.test/a"})
+    assert c.get("/api/collections").json() == [{"file": "rider.yaml", "name": "rider"}]
+    assert c.post("/api/collections", json={"name": "rider"}).status_code == 422
+    data = c.get(f"/api/collections/{f}").json()
+    assert data["apis"][0]["raw"]["name"] == "a" and data["version"] == v
+    v = c.put(f"/api/collections/{f}/defaults", json={"version": v, "defaults": {"base_url": "https://h.test"}}).json()["version"]
+    assert c.delete(f"/api/collections/{f}/apis/0", params={"version": "stale"}).status_code == 409
+    v = c.delete(f"/api/collections/{f}/apis/0", params={"version": "stale", "force": "true"}).json()["version"]
+    data = c.get(f"/api/collections/{f}").json()
+    assert data["apis"] == [] and data["defaults"] == {"base_url": "https://h.test"} and data["version"] == v
+
+
+def test_force_overrides_conflict(client):
+    c = api(client)
+    f, v = new_collection(c, "f", {"name": "a", "method": "GET", "url": "https://h.test/a"})
+    r = c.put(f"/api/collections/{f}/apis/0", json={"version": "stale", "force": True,
+                                                    "api": {"name": "a", "method": "GET", "url": "https://h.test/b"}})
+    assert r.status_code == 200
+    assert c.get(f"/api/collections/{f}").json()["apis"][0]["raw"]["url"] == "https://h.test/b"
+
+
+def test_reveal_unset_is_404(client):
+    c = api(client)
+    assert c.post("/api/variables/reveal", json={"name": "NOPE"}).status_code == 404
+
+
+def test_put_variables_204_and_empty_clears(client):
+    c = api(client)
+    f, _ = new_collection(c, "v", {"name": "a", "method": "GET", "url": "https://h.test/${X}"})
+    r = c.put("/api/variables", json={"values": {"X": "1"}})
+    assert r.status_code == 204 and r.content == b""
+    needed = lambda: c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"]
+    assert needed() == [{"name": "X", "set": True, "source": "typed"}]
+    c.put("/api/variables", json={"values": {"X": ""}})
+    assert needed() == [{"name": "X", "set": False, "source": None}]
+
+
+def test_needed_ignores_broken_and_unnamed_apis(client, tmp_path):
+    c = api(client)
+    (tmp_path / "c" / "m.yaml").write_text(
+        "apis:\n- {name: a, method: GET, url: 'https://h.test/${A}'}\n"
+        "- {name: b, method: GET, url: 'https://h.test/${B}'}\n"
+        "- {name: bad, method: FETCH, url: 'https://h.test/${C}'}\n")
+    vs = c.post("/api/variables/needed", json={"file": "m.yaml", "apis": ["a", "bad", "zzz"]}).json()["variables"]
+    assert [x["name"] for x in vs] == ["A"]
+
+
+def test_postman_env_counts_only_used_vars(client):
+    c = api(client)
+    f, _ = new_collection(c, "v", {"name": "a", "method": "GET", "url": "https://h.test/${TOKEN}"})
+    r = c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [
+        {"key": "token", "value": "t", "enabled": True}, {"key": "unused", "value": "u", "enabled": True}]}})
+    assert r.json() == {"loaded": 1}
+    assert c.post("/api/variables/reveal", json={"name": "UNUSED"}).json() == {"value": "u"}
+
+
+def test_import_rejects_existing_file_and_bad_collection(client):
+    c = api(client)
+    coll = load_fixture("rider.postman_collection.json")
+    body = {"collection": coll, "env": None, "file": "rider-apis.yaml", "selected": [0]}
+    assert c.post("/api/import", json=body).status_code == 200
+    r = c.post("/api/import", json=body)
+    assert r.status_code == 422 and "already exists" in r.json()["error"]
+    r = c.post("/api/import/preview", json={"collection": {"info": {"schema": "v1"}}, "env": None})
+    assert r.status_code == 422 and "v2.1" in r.json()["error"]
+
+
+def test_no_secret_in_any_non_reveal_response(client):
+    c = api(client)
+    coll, env = load_fixture("rider.postman_collection.json"), load_fixture("dev.postman_environment.json")
+    prev = c.post("/api/import/preview", json={"collection": coll, "env": env})
+    ids = [i["id"] for i in prev.json()["items"] if not i["skipped"]]
+    imp = c.post("/api/import", json={"collection": coll, "env": env, "file": "r.yaml", "selected": ids})
+    c.put("/api/variables", json={"values": {"BASEURL": "typed-secret"}})
+    names = [a["raw"]["name"] for a in c.get("/api/collections/r.yaml").json()["apis"]]
+    bodies = [prev.text, imp.text, c.get("/api/collections").text, c.get("/api/collections/r.yaml").text,
+              c.post("/api/variables/needed", json={"file": "r.yaml", "apis": names}).text,
+              c.post("/api/variables/postman-env", json={"file": "r.yaml", "env": env}).text]
+    for text in bodies:
+        for secret in ("abc.def.ghi", "env-token", "typed-secret"):
+            assert secret not in text
+
+
+# ---- Variables unit ----------------------------------------------------------
+
+def test_variables_precedence_and_env_for():
+    v = Variables({"A": "shell", "B": "shell"})
+    v.set_imported({"A": "pm", "C": "pm"})
+    v.set_typed({"A": "typed"})
+    assert (v.value("A"), v.source("A")) == ("typed", "typed")
+    assert (v.value("B"), v.source("B")) == ("shell", "shell")
+    assert (v.value("C"), v.source("C")) == ("pm", "postman")
+    assert v.value("D") is None and v.source("D") is None
+    v.set_typed({"A": ""})
+    assert v.source("A") == "postman"
+    assert v.env_for(["A", "B", "D"]) == {"A": "pm", "B": "shell"}

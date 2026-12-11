@@ -105,3 +105,12 @@ def test_save_keeps_file_mode(tmp_path):
     p = tmp_path / "c.yaml"; p.write_text(SRC); p.chmod(0o644); s = CollectionStore(tmp_path)
     s.save_api("c.yaml", 0, {"name": "a", "method": "GET", "url": "/b"}, s.read("c.yaml")["version"])
     assert (p.stat().st_mode & 0o777) == 0o644
+
+
+def test_load_returns_parsed_collection_and_validates_name(tmp_path):
+    (tmp_path / "c.yaml").write_text(SRC); s = CollectionStore(tmp_path)
+    assert [a.name for a in s.load("c.yaml").apis] == ["a"]
+    with pytest.raises(StoreError, match="invalid collection file name"):
+        s.load("../c.yaml")
+    with pytest.raises(StoreError, match="not found"):
+        s.load("missing.yaml")

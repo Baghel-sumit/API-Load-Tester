@@ -7,16 +7,19 @@ name = "loadtool"
 version = "0.1.0"
 description = "Constant-rate API load testing CLI driving k6"
 requires-python = ">=3.10"
-dependencies = ["typer", "questionary", "pyyaml", "rich", "ruamel.yaml"]
+dependencies = ["typer", "questionary", "pyyaml", "rich", "ruamel.yaml", "fastapi", "uvicorn"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "httpx"]
 
 [project.scripts]
 loadtool = "loadtool.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+loadtool = ["ui/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
