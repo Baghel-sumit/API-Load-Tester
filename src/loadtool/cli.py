@@ -165,7 +165,7 @@ def ui(
     no_open: bool = typer.Option(False, "--no-open", help="Don't open a browser tab."),
 ) -> None:
     """Start the local web UI (127.0.0.1 only) and open it in the browser."""
-    from loadtool.ui.app import create_app  # FastAPI is only needed here
+    from loadtool.ui.app import create_app, stop_runs_for_exit  # FastAPI is only needed here
 
     collections_dir.mkdir(parents=True, exist_ok=True)
     key = secrets.token_urlsafe(24)
@@ -178,4 +178,9 @@ def ui(
         webbrowser.open(url)
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, _sighup_to_sigterm)
-    uvicorn.run(web, host="127.0.0.1", port=chosen, log_level="warning")
+    try:
+        uvicorn.run(web, host="127.0.0.1", port=chosen, log_level="warning")
+    finally:
+        # The app's lifespan normally stops a run on Ctrl-C; if uvicorn is forced out
+        # (a second Ctrl-C, an error) k6 must still not be left generating load.
+        stop_runs_for_exit(web.state.runs)

@@ -13,6 +13,8 @@
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'];
   const NO_BODY = new Set(['GET', 'HEAD']);
   const UNDER_DELIVERY_RATIO = 0.95;
+  // POST /api/runs 409 body when a fresh plan targets other hosts than the dialog showed (app.py)
+  const HOSTS_CHANGED = 'The target hosts changed since you confirmed — review the run again.';
   const $ = (id) => document.getElementById(id);
 
   const S = {
@@ -916,9 +918,11 @@
     };
   }
 
-  async function confirmRun(plan) {
+  async function confirmRun(plan, notice) {
     const blocked = plan.blocked_hosts || [];
-    const content = [el('pre', { class: 'confirm', text: plan.confirmation })];
+    const content = [];
+    if (notice) content.push(el('div', { class: 'error-box', text: notice }));
+    content.push(el('pre', { class: 'confirm', text: plan.confirmation }));
     for (const w of plan.warnings || []) content.push(el('div', { class: 'warn-box', text: `Warning: ${w}` }));
     let check = null;
     if (blocked.length) {
@@ -945,11 +949,22 @@
     const btn = $('run-btn');
     btn.disabled = true;
     try {
-      const plan = await api('POST', '/api/runs/plan', body);
-      if (!plan.ok) { runError(errText(plan)); return; }
-      if (!(await confirmRun(plan.data))) return;
-      const allow = (plan.data.blocked_hosts || []).length > 0; // only reachable via the checkbox
-      const r = await api('POST', '/api/runs', { ...body, allow_blocked_host: allow });
+      let r;
+      let notice = null;
+      for (;;) {
+        const plan = await api('POST', '/api/runs/plan', body);
+        if (!plan.ok) { runError(errText(plan)); return; }
+        if (!(await confirmRun(plan.data, notice))) return;
+        // Send back exactly what the dialog showed (blocked hosts only reach here via the
+        // checkbox); the server refuses if a fresh plan targets anything else.
+        r = await api('POST', '/api/runs', {
+          ...body,
+          confirmed_hosts: plan.data.hosts || [],
+          confirmed_blocked_hosts: plan.data.blocked_hosts || [],
+        });
+        if (r.status === 409 && errText(r) === HOSTS_CHANGED) { notice = errText(r); continue; }
+        break;
+      }
       if (!r.ok) {
         if (r.data && Array.isArray(r.data.blocked_hosts)) {
           runError(`Not started: ${r.data.blocked_hosts.join(', ')} is a blocked host. Click Run again to review and confirm.`);
@@ -1030,15 +1045,16 @@
         el('div', { class: 'bad', text: 'The last run failed' }),
         el('pre', { class: 'error-box', text: run.error || 'unknown error' }),
         run.folder ? el('div', { class: 'muted small', text: `Results folder: ${run.folder}` }) : null));
-      return;
+    } else {
+      box.replaceChildren(); // finished: the report is shown in #report
     }
-    box.replaceChildren(); // finished: the report is shown in #report
     if (!S.viewing && !$('report').hasChildNodes()) renderFinished();
   }
 
   function renderFinished() {
     const run = S.run;
-    if (!run || run.state !== 'finished' || !run.report) return;
+    // a run k6 failed still has a (usually empty) report: show it for the record
+    if (!run || (run.state !== 'finished' && run.state !== 'failed') || !run.report) return;
     const started = run.started_at ? new Date(run.started_at * 1000) : null;
     $('report').replaceChildren(reportCard(run.report, {
       id: run.folder,
@@ -1053,6 +1069,7 @@
     const breaches = Array.isArray(rep.breaches) ? rep.breaches : [];
     let badge;
     if (rep.interrupted) badge = el('span', { class: 'bad', text: 'INTERRUPTED (partial results)' });
+    else if (rep.k6_exit_code) badge = el('span', { class: 'bad', text: `k6 FAILED (exit code ${rep.k6_exit_code})` });
     else if (breaches.length) badge = el('span', { class: 'bad', text: `${breaches.length} threshold ${breaches.length === 1 ? 'breach' : 'breaches'}` });
     else if (rep.thresholds_configured) badge = el('span', { class: 'ok', text: 'All thresholds passed' });
     else badge = el('span', { class: 'muted', text: 'no thresholds set' });
@@ -1087,7 +1104,7 @@
 
     const notes = [];
     if (apis.some((a) => a.dropped)) {
-      notes.push(el('div', { class: 'error-box', text: 'Some requests were dropped: k6 could not keep up with the target rate (raise --max-vus or check the server\'s latency).' }));
+      notes.push(el('div', { class: 'error-box', text: 'Some requests were dropped: k6 ran out of virtual users — the service is slow at this rate; try a lower rate.' }));
     }
     if (!rep.interrupted) {
       for (const a of apis) {
@@ -1125,7 +1142,7 @@
     const r = await api('GET', '/api/runs');
     if (!r.ok) { box.replaceChildren(el('div', { class: 'error-box', text: errText(r) })); return; }
     if (!r.data.length) { box.replaceChildren(el('div', { class: 'muted small', text: 'No runs yet.' })); return; }
-    const cls = { pass: 'ok', breach: 'bad', interrupted: 'warn', done: 'muted' };
+    const cls = { pass: 'ok', breach: 'bad', interrupted: 'warn', done: 'muted', 'k6 failed': 'bad' };
     box.replaceChildren(el('div', { class: 'table-wrap' }, el('table', { class: 'data clickable' },
       el('thead', {}, el('tr', {}, ['Time', 'APIs', 'Rate × duration', 'Result'].map((c) => el('th', { text: c })))),
       el('tbody', {}, r.data.map((run) => el('tr', {
@@ -1140,7 +1157,7 @@
   }
 
   function markPastSelection() {
-    const current = S.viewing || (S.run && S.run.state === 'finished' ? S.run.folder : null);
+    const current = S.viewing || (S.run && S.run.report ? S.run.folder : null);
     for (const tr of $('past').querySelectorAll('tbody tr')) tr.classList.toggle('sel', tr.getAttribute('data-id') === current);
   }
 

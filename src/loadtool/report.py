@@ -263,8 +263,9 @@ def render(report: Report, breaches: list[str], console: Console,
 
 
 def write_report_json(report: Report, breaches: list[str], path: Path,
-                      thresholds_configured: bool = False) -> None:
+                      thresholds_configured: bool = False, k6_exit_code: int = 0) -> None:
     data = asdict(report)
     data["breaches"] = list(breaches)
     data["thresholds_configured"] = thresholds_configured
+    data["k6_exit_code"] = k6_exit_code
     Path(path).write_text(json.dumps(data, indent=2))

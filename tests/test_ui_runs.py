@@ -52,15 +52,18 @@ def wait_ready(ready, timeout=10):
 
 
 def run_body(file, **kw):
-    return {"file": file, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None, **kw}
+    return {"file": file, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None,
+            "confirmed_hosts": ["h.test"], "confirmed_blocked_hosts": [], **kw}
 
 
 # ---- brief tests -------------------------------------------------------------
 
 def test_plan_then_run_to_finish(c, f):
-    p = c.post("/api/runs/plan", json={"file": f, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None}).json()
+    body = {"file": f, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None}
+    p = c.post("/api/runs/plan", json=body).json()
     assert "Total: 10/s, 50 requests" in p["confirmation"] and p["blocked_hosts"] == []
-    assert c.post("/api/runs", json={"file": f, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None}).status_code == 202
+    assert c.post("/api/runs", json={**body, "confirmed_hosts": p["hosts"],
+                                     "confirmed_blocked_hosts": p["blocked_hosts"]}).status_code == 202
     s = wait_state(c, "finished")
     assert s["report"]["total_rate"] == 10 and s["folder"]
     past = c.get("/api/runs").json()
@@ -69,7 +72,7 @@ def test_plan_then_run_to_finish(c, f):
 
 def test_one_run_at_a_time_and_stop(c, f, monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_SLEEP", "30"); monkeypatch.setenv("FAKE_SIGNAL_FILE", str(tmp_path / "sig"))
-    body = {"file": f, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None}
+    body = run_body(f)
     assert c.post("/api/runs", json=body).status_code == 202
     s = wait_state(c, "running"); assert s["dashboard_url"].startswith("http://127.0.0.1:")
     assert c.post("/api/runs", json=body).status_code == 409
@@ -102,10 +105,52 @@ def test_bad_run_input_is_422(c, f, body, msg):
 
 
 def test_blocked_host_needs_override(c, blocked_f):
-    body = {"file": blocked_f, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None}
+    body = run_body(blocked_f, confirmed_hosts=["api.pidge.in"])
     assert c.post("/api/runs/plan", json=body).json()["blocked_hosts"] == ["api.pidge.in"]
     r = c.post("/api/runs", json=body); assert r.status_code == 422 and r.json()["blocked_hosts"] == ["api.pidge.in"]
-    assert c.post("/api/runs", json={**body, "allow_blocked_host": True}).status_code == 202
+    # the old blanket flag no longer overrides anything
+    r = c.post("/api/runs", json={**body, "allow_blocked_host": True})
+    assert r.status_code == 422 and r.json()["blocked_hosts"] == ["api.pidge.in"]
+    assert c.post("/api/runs", json={**body, "confirmed_blocked_hosts": ["api.pidge.in"]}).status_code == 202
+
+
+def test_a_different_blocked_host_than_confirmed_is_422(c, blocked_f):
+    body = run_body(blocked_f, confirmed_hosts=["api.pidge.in"], confirmed_blocked_hosts=["other.pidge.in"])
+    r = c.post("/api/runs", json=body)
+    assert r.status_code == 422 and r.json()["blocked_hosts"] == ["api.pidge.in"]
+    assert c.get("/api/runs/current").json()["state"] == "idle"
+
+
+HOSTS_CHANGED = "The target hosts changed since you confirmed — review the run again."
+
+
+def test_hosts_changed_between_plan_and_run_is_409(c, cols, f):
+    p = c.post("/api/runs/plan", json=run_body(f)).json()
+    assert p["hosts"] == ["h.test"]
+    (cols / f).write_text("apis:\n- {name: a, method: GET, url: 'https://elsewhere.test/a'}\n")
+    r = c.post("/api/runs", json=run_body(f, confirmed_hosts=p["hosts"]))
+    assert r.status_code == 409 and r.json() == {"error": HOSTS_CHANGED}
+    assert c.get("/api/runs/current").json()["state"] == "idle"
+
+
+def test_confirmed_hosts_compare_order_insensitive(c, cols):
+    (cols / "two.yaml").write_text("apis:\n- {name: a, method: GET, url: 'https://a.test/a'}\n"
+                                   "- {name: b, method: GET, url: 'https://b.test/b'}\n")
+    body = run_body("two.yaml", apis=["a", "b"])
+    hosts = c.post("/api/runs/plan", json=body).json()["hosts"]
+    assert sorted(hosts) == ["a.test", "b.test"]
+    r = c.post("/api/runs", json={**body, "confirmed_hosts": list(reversed(hosts))})
+    assert r.status_code == 202
+    wait_state(c, "finished")
+
+
+@pytest.mark.parametrize("missing", ["confirmed_hosts", "confirmed_blocked_hosts"])
+def test_confirmed_fields_required_to_start(c, f, missing):
+    body = run_body(f)
+    del body[missing]
+    r = c.post("/api/runs", json=body)
+    assert r.status_code == 422 and missing in r.json()["error"]
+    assert c.get("/api/runs/current").json()["state"] == "idle"
 
 
 @pytest.mark.parametrize("bad", ["..", "../x", "a/b"])
@@ -140,6 +185,31 @@ def test_running_status_fields(c, f, monkeypatch, tmp_path):
     s = wait_state(c, "finished")
     assert s["dashboard_url"] is None and s["error"] is None and s["elapsed_s"] >= 0
     assert (tmp_path / "sig").read_text().strip() == "SIGINT"
+
+
+def test_k6_nonzero_exit_marks_run_failed(c, f, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_EXIT", "107")
+    assert c.post("/api/runs", json=run_body(f)).status_code == 202
+    s = wait_state(c, "failed")
+    assert s["error"] == "k6 exited with code 107 (see the terminal for k6's output)"
+    assert s["folder"] and s["report"] is not None and s["report"]["total_rate"] == 10
+    saved = json.loads((tmp_path / "res" / s["folder"] / "report.json").read_text())
+    assert saved["k6_exit_code"] == 107
+    past = c.get("/api/runs").json()
+    assert past[0]["id"] == s["folder"] and past[0]["status"] == "k6 failed"
+    assert c.get(f"/api/runs/{s['folder']}").json()["status"] == "k6 failed"
+
+
+def test_interrupted_run_with_nonzero_exit_is_not_failed(c, f, monkeypatch, tmp_path):
+    ready = tmp_path / "ready"
+    monkeypatch.setenv("FAKE_EXIT", "105"); monkeypatch.setenv("FAKE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_SIGNAL_FILE", str(tmp_path / "sig")); monkeypatch.setenv("FAKE_READY_FILE", str(ready))
+    assert c.post("/api/runs", json=run_body(f)).status_code == 202
+    wait_ready(ready)
+    c.post("/api/runs/current/stop")
+    s = wait_state(c, "finished")
+    assert s["error"] is None and s["report"]["interrupted"] is True
+    assert c.get("/api/runs").json()[0]["status"] == "interrupted"
 
 
 def test_k6_failing_to_start_marks_run_failed(tmp_path, fake_k6):
@@ -251,7 +321,7 @@ def test_409_message(c, f, monkeypatch, tmp_path):
     assert r.status_code == 409 and r.json() == {"error": "a run is already in progress"}
 
 
-def test_app_shutdown_stops_run(tmp_path, cols, f, fake_k6, monkeypatch):
+def test_app_shutdown_stops_run(tmp_path, cols, f, fake_k6, monkeypatch, capsys):
     sig, ready = tmp_path / "sig", tmp_path / "ready"
     monkeypatch.setenv("FAKE_SLEEP", "30"); monkeypatch.setenv("FAKE_SIGNAL_FILE", str(sig))
     monkeypatch.setenv("FAKE_READY_FILE", str(ready))
@@ -261,18 +331,21 @@ def test_app_shutdown_stops_run(tmp_path, cols, f, fake_k6, monkeypatch):
         wait_ready(ready)
     # leaving the client ran the lifespan shutdown
     assert sig.read_text().strip() == "SIGINT"
+    assert "Stopping the run in progress…" in capsys.readouterr().out
     s = app.state.runs.status()
     assert s["state"] == "finished" and s["report"]["interrupted"] is True
 
 
 # ---- past runs ------------------------------------------------------------------
 
-def write_run(root, name, *, interrupted=False, breaches=(), thresholds=False, apis=("a",), rate=10):
+def write_run(root, name, *, interrupted=False, breaches=(), thresholds=False, apis=("a",), rate=10,
+              **extra):
     d = root / name
     d.mkdir(parents=True)
     (d / "report.json").write_text(json.dumps({
         "apis": [{"name": n} for n in apis], "total_rate": rate, "duration_s": 5.0,
-        "interrupted": interrupted, "breaches": list(breaches), "thresholds_configured": thresholds}))
+        "interrupted": interrupted, "breaches": list(breaches), "thresholds_configured": thresholds,
+        **extra}))
     return d
 
 
@@ -282,14 +355,16 @@ def test_list_past_runs_status_order_and_skips(tmp_path):
     write_run(root, "20261211-100000-a+b", apis=("a", "b"), rate=20)
     write_run(root, "20261211-110000-a", breaches=["a: p95 too high"], thresholds=True)
     write_run(root, "20261211-120000-a", interrupted=True, breaches=["x"], thresholds=True)
+    write_run(root, "20261211-123000-a", k6_exit_code=255, thresholds=True)
+    write_run(root, "20261211-124000-a", k6_exit_code=0, thresholds=True)
     (root / "20261211-130000-a").mkdir()  # no report.json
     (root / "20261211-140000-a").mkdir(); (root / "20261211-140000-a" / "report.json").write_text("{oops")
     (root / "stray.txt").write_text("x")
     runs = list_past_runs(root)
-    assert [r["id"] for r in runs] == ["20261211-120000-a", "20261211-110000-a",
-                                       "20261211-100000-a+b", "20261210-090000-a"]
-    assert [r["status"] for r in runs] == ["interrupted", "breach", "done", "pass"]
-    assert runs[2] == {"id": "20261211-100000-a+b", "time": "2026-12-11T10:00:00",
+    assert [r["id"] for r in runs] == ["20261211-124000-a", "20261211-123000-a", "20261211-120000-a",
+                                       "20261211-110000-a", "20261211-100000-a+b", "20261210-090000-a"]
+    assert [r["status"] for r in runs] == ["pass", "k6 failed", "interrupted", "breach", "done", "pass"]
+    assert runs[4] == {"id": "20261211-100000-a+b", "time": "2026-12-11T10:00:00",
                        "apis": ["a", "b"], "rate": 20, "duration_s": 5.0, "status": "done"}
 
 

@@ -2,10 +2,11 @@
 
 Security model: the server only answers requests addressed to its own loopback
 host:port (blocks DNS rebinding), every ``/api/*`` call needs both the HttpOnly
-SameSite=Strict ``lt_key`` cookie and the ``X-Loadtool-Key`` header (a custom
+SameSite=Strict ``lt_key_<port>`` cookie and the ``X-Loadtool-Key`` header (a custom
 header forces a CORS preflight we never grant), and writes carrying a foreign
 ``Origin`` are refused. Secret variable values only leave the server through
-``POST /api/variables/reveal``.
+``POST /api/variables/reveal``, and only for variables this session typed or loaded,
+or that some collection's API uses (never an arbitrary shell variable).
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from loadtool.ui.runs import (InvalidRunId, RunBusy, RunManager, RunNotFound, da
 from loadtool.ui.variables import Variables
 
 STATIC_DIR = Path(__file__).parent / "static"
-COOKIE = "lt_key"
+COOKIE_PREFIX = "lt_key_"  # + port: cookies ignore ports, so two `loadtool ui`s must not share one
 KEY_HEADER = "x-loadtool-key"
 OPEN_URL_TEXT = 'Open the URL printed by "loadtool ui".'
 
@@ -93,7 +94,12 @@ class RunBody(BaseModel):
     rate: Any = None  # validated by _rate for a clear message
     duration: str
     connection: Literal["reuse", "new"] | None = None
-    allow_blocked_host: bool = False
+
+
+class StartRunBody(RunBody):
+    # What the confirm dialog showed: the run starts only if the fresh plan still matches.
+    confirmed_hosts: list[str]
+    confirmed_blocked_hosts: list[str]
 
 
 # ---- helpers -----------------------------------------------------------------
@@ -136,6 +142,8 @@ def _env_values(env: dict) -> dict[str, str]:
 
 
 RATE_MESSAGE = "rate must be a whole number ≥ 1"
+HOSTS_CHANGED = "The target hosts changed since you confirmed — review the run again."
+STOPPING_MESSAGE = "Stopping the run in progress…"
 DASHBOARD_CSP = "sandbox allow-scripts"
 
 
@@ -146,6 +154,13 @@ def _rate(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(RATE_MESSAGE)
     return value
+
+
+def stop_runs_for_exit(runs: RunManager) -> None:
+    """Stop a run in progress (gracefully, so its partial report is written) before exiting."""
+    if runs.status()["state"] == "running":
+        print(STOPPING_MESSAGE, flush=True)
+    runs.shutdown()
 
 
 # ---- app ---------------------------------------------------------------------
@@ -161,7 +176,7 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         try:
             yield
         finally:  # Ctrl-C on `loadtool ui`: stop k6 gracefully so the partial report is written
-            await asyncio.to_thread(runs.shutdown)
+            await asyncio.to_thread(stop_runs_for_exit, runs)
 
     app = FastAPI(title="loadtool", openapi_url=None, docs_url=None, redoc_url=None,
                   lifespan=lifespan)
@@ -169,6 +184,7 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
     app.state.variables = variables
     app.state.runs = runs
 
+    cookie = f"{COOKIE_PREFIX}{port}"
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
 
@@ -182,7 +198,7 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         path = request.url.path
         if path.startswith("/static/") or path == "/":
             return await call_next(request)  # "/" does its own key/cookie handling
-        cookie_ok = _same(request.cookies.get(COOKIE), key)
+        cookie_ok = _same(request.cookies.get(cookie), key)
         if path == "/api" or path.startswith("/api/"):
             if not (cookie_ok and _same(request.headers.get(KEY_HEADER), key)):
                 return _error(403, "missing or wrong key")
@@ -233,9 +249,9 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         given = request.query_params.get("key")
         if given is not None and _same(given, key):
             resp = RedirectResponse("/", status_code=303)
-            resp.set_cookie(COOKIE, key, httponly=True, samesite="strict", path="/")
+            resp.set_cookie(cookie, key, httponly=True, samesite="strict", path="/")
             return resp
-        if not _same(request.cookies.get(COOKIE), key):
+        if not _same(request.cookies.get(cookie), key):
             return PlainTextResponse(OPEN_URL_TEXT, status_code=403)
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace("{{KEY}}", key)
         return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
@@ -288,10 +304,21 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         variables.set_typed(body.values)
         return Response(status_code=204)
 
+    def used_by_any_collection() -> set[str]:
+        names: set[str] = set()
+        for entry in store.list():
+            try:
+                names |= used_by(entry["file"])
+            except (StoreError, ConfigError, OSError, UnicodeDecodeError):
+                continue  # a broken or vanished file names nothing
+        return names
+
     @app.post("/api/variables/reveal")
     def reveal_variable(body: RevealBody):
+        # Only variables the UI deals with: never an arbitrary var from the launching shell.
         value = variables.value(body.name)
-        if value is None:
+        known = body.name in variables.session_names() or body.name in used_by_any_collection()
+        if value is None or not known:
             return _error(404, f"variable {body.name} is not set")
         return {"value": value}
 
@@ -336,8 +363,13 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
                 "hosts": list(prepared.hosts), "blocked_hosts": list(prepared.blocked_hosts)}
 
     @app.post("/api/runs", status_code=202)
-    def start_run(body: RunBody):
-        api_file, prepared = prepare(body, allow_blocked_host=body.allow_blocked_host)
+    def start_run(body: StartRunBody):
+        # Re-plan from what's on disk now, then run only what the user confirmed.
+        api_file, prepared = prepare(body, allow_blocked_host=True)
+        if set(prepared.hosts) != set(body.confirmed_hosts):
+            return _error(409, HOSTS_CHANGED)
+        if not set(prepared.blocked_hosts) <= set(body.confirmed_blocked_hosts):
+            raise BlockedHostError(list(prepared.blocked_hosts))
         needed = env_vars_used(s.api for s in prepared.plan.scenarios)
         return {"id": runs.start(api_file, prepared, variables.env_for(needed))}
 

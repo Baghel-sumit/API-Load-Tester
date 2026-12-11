@@ -318,3 +318,19 @@ def test_ui_port_out_of_range_is_a_usage_error(tmp_path, ui_calls, port):
     assert r.exit_code == 2, r.output
     assert "Invalid value" in r.output and "Traceback" not in r.output
     assert "port" not in ui_calls  # uvicorn never started
+
+
+def test_ui_stops_the_run_even_if_uvicorn_exits_abruptly(tmp_path, ui_calls, monkeypatch):
+    from loadtool.ui.runs import RunManager
+
+    stopped = []
+    monkeypatch.setattr(RunManager, "shutdown", lambda self, timeout=40: stopped.append(self))
+
+    def boom(app, **kw):
+        ui_calls.update(app=app)
+        raise KeyboardInterrupt  # e.g. a second Ctrl-C forcing uvicorn out
+
+    monkeypatch.setattr(cli.uvicorn, "run", boom)
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", "0", "--no-open"])
+    assert r.exit_code != 0
+    assert stopped == [ui_calls["app"].state.runs]

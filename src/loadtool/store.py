@@ -50,12 +50,33 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "-", name.strip().lower()).strip("-")
 
 
-def _sync(target: dict, new: dict) -> None:
-    """Update a mapping in place so untouched keys keep their comments/order."""
+def _equal(a, b) -> bool:
+    """Equal values of the same JSON type (``True == 1`` in Python, but not here)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def _sync(target: dict, new: dict, old: dict | None = None) -> None:
+    """Update a mapping in place so untouched keys keep their comments/order/spelling.
+
+    ``old`` is the same mapping as load_collection (PyYAML, YAML 1.1) read it, i.e. what
+    the page was given. A key whose new value equals it was not touched and is left as
+    written: ruamel (YAML 1.2) reads ``yes``/``off`` as strings, so comparing against the
+    ruamel value alone would rewrite them as ``true``/``false``.
+    """
+    old = old if isinstance(old, dict) else {}
     for key in [k for k in target if k not in new]:
         del target[key]
     for key, value in new.items():
-        if key not in target or target[key] != value:
+        if key in target and key in old and _equal(old[key], value):
+            continue
+        if key in target and isinstance(target[key], dict) and isinstance(value, dict):
+            _sync(target[key], value, old.get(key))
+        elif (key not in target or target[key] != value
+              or isinstance(target[key], bool) != isinstance(value, bool)):
             target[key] = value
 
 
@@ -198,7 +219,8 @@ class CollectionStore:
         if index is None:
             apis.append(raw)
         elif isinstance(apis[index], dict):
-            _sync(apis[index], raw)
+            old = c.raw_apis[index] if index < len(c.raw_apis) else None
+            _sync(apis[index], raw, old)
         else:
             apis[index] = raw
         return self._write(path, self._dump(path, data, source))
@@ -221,5 +243,5 @@ class CollectionStore:
         validate_defaults(defaults)
         source = path.read_text()
         data = self._load_doc(path)
-        _sync(self._defaults(data), defaults)
+        _sync(self._defaults(data), defaults, load_collection(path).defaults)
         return self._write(path, self._dump(path, data, source))

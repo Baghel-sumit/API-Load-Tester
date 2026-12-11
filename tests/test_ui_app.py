@@ -40,7 +40,7 @@ def new_collection(c, name="v", api_entry=None):
 def test_index_requires_key(client):
     assert client.get("/").status_code == 403
     r = client.get("/?key=K", follow_redirects=False)
-    assert r.status_code == 303 and "lt_key=K" in r.headers["set-cookie"] and "samesite=strict" in r.headers["set-cookie"].lower()
+    assert r.status_code == 303 and "lt_key_8089=K" in r.headers["set-cookie"] and "samesite=strict" in r.headers["set-cookie"].lower()
     assert 'content="K"' in client.get("/").text
 
 
@@ -113,8 +113,25 @@ def test_api_header_alone_or_wrong_values_rejected(client):
     assert client.get("/api/collections", headers={"X-Loadtool-Key": "K"}).status_code == 403
     client.get("/?key=K")
     assert client.get("/api/collections", headers={"X-Loadtool-Key": "KK"}).status_code == 403
-    client.cookies.set("lt_key", "bad")
+    client.cookies.set("lt_key_8089", "bad")
     assert client.get("/api/collections", headers={"X-Loadtool-Key": "K"}).status_code == 403
+
+
+def test_cookie_is_scoped_to_the_port(tmp_path):
+    # Cookies ignore ports: a second `loadtool ui` must not overwrite the first one's key.
+    a = create_app(tmp_path / "c", tmp_path / "r", "k6", "KA", 8089, {})
+    b = create_app(tmp_path / "c", tmp_path / "r", "k6", "KB", 8090, {})
+    ca = TestClient(a, base_url="http://127.0.0.1:8089")
+    cb = TestClient(b, base_url="http://127.0.0.1:8090")
+    assert "lt_key_8090=KB" in cb.get("/?key=KB", follow_redirects=False).headers["set-cookie"]
+    ca.get("/?key=KA")
+    jar = {"lt_key_8089": "KA", "lt_key_8090": "KB"}  # what the browser holds for 127.0.0.1
+    for client, port, key in ((ca, 8089, "KA"), (cb, 8090, "KB")):
+        client.cookies.clear()
+        for name, value in jar.items():
+            client.cookies.set(name, value)
+        assert client.get("/api/collections", headers={"X-Loadtool-Key": key}).status_code == 200, port
+        assert client.get("/").status_code == 200, port
 
 
 def test_api_404_still_requires_key(client):
@@ -199,6 +216,29 @@ def test_force_overrides_conflict(client):
 def test_reveal_unset_is_404(client):
     c = api(client)
     assert c.post("/api/variables/reveal", json={"name": "NOPE"}).status_code == 404
+
+
+def test_reveal_only_variables_the_ui_knows(tmp_path):
+    shell = {"AWS_SECRET_ACCESS_KEY": "aws-secret", "USED": "u-shell", "IN_OTHER": "o-shell"}
+    app = create_app(tmp_path / "c", tmp_path / "r", "k6", "K", 8089, shell)
+    with TestClient(app, base_url="http://127.0.0.1:8089") as client:
+        c = api(client)
+        reveal = lambda n: c.post("/api/variables/reveal", json={"name": n})
+        # an unrelated shell variable is never handed out
+        r = reveal("AWS_SECRET_ACCESS_KEY")
+        assert r.status_code == 404 and "aws-secret" not in r.text
+        assert reveal("USED").status_code == 404  # no collection uses it yet
+        new_collection(c, "one", {"name": "a", "method": "GET", "url": "https://h.test/${USED}"})
+        (tmp_path / "c" / "two.yaml").write_text(
+            "apis:\n- {name: b, method: GET, url: 'https://h.test/b', headers: {X: '${IN_OTHER}'}}\n"
+            "- {name: bad, method: FETCH, url: 'https://h.test/${AWS_SECRET_ACCESS_KEY}'}\n")
+        (tmp_path / "c" / "broken.yaml").write_text("apis: [\n")
+        assert reveal("USED").json() == {"value": "u-shell"}
+        assert reveal("IN_OTHER").json() == {"value": "o-shell"}  # used by another collection
+        assert reveal("AWS_SECRET_ACCESS_KEY").status_code == 404  # only an invalid API names it
+        # typed in this session -> revealable even though nothing uses it
+        c.put("/api/variables", json={"values": {"SCRATCH": "typed"}})
+        assert reveal("SCRATCH").json() == {"value": "typed"}
 
 
 def test_put_variables_204_and_empty_clears(client):

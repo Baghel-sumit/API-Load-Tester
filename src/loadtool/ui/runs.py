@@ -90,7 +90,14 @@ class RunManager:
                 dashboard_port=port, stop_event=stop,
                 on_started=lambda out: self._update(run_id, folder=out.name))
             report = json.loads((outcome.out_dir / "report.json").read_text())
-            result = {"state": "finished", "error": None, "report": report}
+            code = outcome.k6.exit_code
+            if code != 0 and not outcome.k6.interrupted:
+                # same rule as `loadtool run` (exit 3): k6 itself failed, e.g. the dashboard
+                # port was taken; its (likely empty) report is kept for the record
+                result = {"state": "failed", "report": report,
+                          "error": f"k6 exited with code {code} (see the terminal for k6's output)"}
+            else:
+                result = {"state": "finished", "error": None, "report": report}
         except Exception as e:  # never leave the run stuck in "running"
             result = {"state": "failed", "error": str(e) or type(e).__name__}
         finally:
@@ -110,7 +117,7 @@ class RunManager:
             "started_at": run["started_at"], "elapsed_s": elapsed,
             "dashboard_url": f"http://127.0.0.1:{run['port']}" if running else None,
             "folder": run["folder"],
-            "report": run["report"] if run["state"] == "finished" else None,
+            "report": run["report"] if run["state"] in ("finished", "failed") else None,
             "error": run["error"] if run["state"] == "failed" else None,
         }
 
@@ -149,6 +156,8 @@ def _time(folder: str) -> str | None:
 def _status(report: dict) -> str:
     if report.get("interrupted"):
         return "interrupted"
+    if report.get("k6_exit_code"):
+        return "k6 failed"
     if report.get("breaches"):
         return "breach"
     return "pass" if report.get("thresholds_configured") else "done"

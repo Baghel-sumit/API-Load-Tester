@@ -26,6 +26,10 @@ class Variables:
         # so it must not hide a shell value or count as set.
         self._imported.update({name: value for name, value in values.items() if value != ""})
 
+    def session_names(self) -> set[str]:
+        """Names typed in the UI or loaded from Postman this session (not the shell's)."""
+        return set(self._typed) | set(self._imported)
+
     def _layers(self) -> tuple[tuple[Source, dict[str, str]], ...]:
         return (("typed", self._typed), ("postman", self._imported), ("shell", self._shell))
 

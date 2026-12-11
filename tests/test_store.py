@@ -114,3 +114,51 @@ def test_load_returns_parsed_collection_and_validates_name(tmp_path):
         s.load("../c.yaml")
     with pytest.raises(StoreError, match="not found"):
         s.load("missing.yaml")
+
+
+YAML11 = ("apis:\n  - name: a\n    method: GET\n    url: https://h.test/a\n    headers:\n"
+          "      X-Debug: yes\n      X-Trace: off\n    timeout: 5s\n")
+
+
+def test_untouched_yaml11_scalars_are_not_rewritten(tmp_path):
+    (tmp_path / "c.yaml").write_text(YAML11); s = CollectionStore(tmp_path)
+    doc = s.read("c.yaml")
+    raw = dict(doc["apis"][0]["raw"])  # as the page gets it: PyYAML read `yes` as True
+    assert raw["headers"] == {"X-Debug": True, "X-Trace": False}
+    s.save_api("c.yaml", 0, {**raw, "timeout": "10s"}, doc["version"])
+    assert (tmp_path / "c.yaml").read_text() == YAML11.replace("timeout: 5s", "timeout: 10s")
+
+
+def test_changing_one_header_keeps_the_others_spelling(tmp_path):
+    (tmp_path / "c.yaml").write_text(YAML11); s = CollectionStore(tmp_path)
+    doc = s.read("c.yaml")
+    raw = dict(doc["apis"][0]["raw"])
+    s.save_api("c.yaml", 0, {**raw, "headers": {"X-Debug": True, "X-Trace": "on"}}, doc["version"])
+    text = (tmp_path / "c.yaml").read_text()
+    assert "      X-Debug: yes\n" in text and "      X-Trace: on\n" in text
+
+
+def test_untouched_defaults_keep_yaml11_spelling(tmp_path):
+    src = "defaults:\n  headers:\n    X-Debug: yes\n  pod_header: X-Pod\napis: []\n"
+    (tmp_path / "c.yaml").write_text(src); s = CollectionStore(tmp_path)
+    doc = s.read("c.yaml")
+    s.save_defaults("c.yaml", {**doc["defaults"], "pod_header": "X-Pod-Name"}, doc["version"])
+    assert (tmp_path / "c.yaml").read_text() == src.replace("X-Pod\n", "X-Pod-Name\n")
+
+
+def test_value_changed_to_an_equal_looking_one_of_another_type_is_written(tmp_path):
+    # True == 1 in Python; a real edit from yes (true) to 1 must still reach the file
+    (tmp_path / "c.yaml").write_text(YAML11); s = CollectionStore(tmp_path)
+    doc = s.read("c.yaml")
+    raw = dict(doc["apis"][0]["raw"])
+    s.save_api("c.yaml", 0, {**raw, "headers": {"X-Debug": 1, "X-Trace": False}}, doc["version"])
+    text = (tmp_path / "c.yaml").read_text()
+    assert "      X-Debug: 1\n" in text and "      X-Trace: off\n" in text
+
+
+def test_int_edited_to_bool_is_written(tmp_path):
+    src = "apis:\n  - name: a\n    method: GET\n    url: https://h.test/a\n    headers:\n      X-N: 1\n"
+    (tmp_path / "c.yaml").write_text(src); s = CollectionStore(tmp_path)
+    doc = s.read("c.yaml")
+    s.save_api("c.yaml", 0, {**doc["apis"][0]["raw"], "headers": {"X-N": True}}, doc["version"])
+    assert "      X-N: true\n" in (tmp_path / "c.yaml").read_text()

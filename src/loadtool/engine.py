@@ -113,5 +113,6 @@ def execute_run(api_file: ApiFile, prepared: PreparedRun, results_root: Path, k6
     report = aggregate(result.raw_path, plan, interrupted=result.interrupted)
     breaches = evaluate_thresholds(report, plan)
     thresholds_set = any(s.api.thresholds.is_set() for s in plan.scenarios)
-    write_report_json(report, breaches, out / "report.json", thresholds_configured=thresholds_set)
+    write_report_json(report, breaches, out / "report.json", thresholds_configured=thresholds_set,
+                      k6_exit_code=result.exit_code)
     return RunOutcome(out, report, breaches, thresholds_set, result)

@@ -25,8 +25,10 @@ def test_ui_run_against_mock_server(server, tmp_path, monkeypatch):
         "- {name: post, method: POST, url: /p, headers: {Authorization: '${SECRET}'}, body: {id: '{{uuid}}'}}\n")
     c = authed_client(create_app(cols, tmp_path / "res", "k6", "K", 8089, {}))
     c.put("/api/variables", json={"values": {"SECRET": "tok-123"}})
-    assert c.post("/api/runs", json={"file": "m.yaml", "apis": ["ok", "post"], "rate": 20,
-                                     "duration": "3s", "connection": None}).status_code == 202
+    body = {"file": "m.yaml", "apis": ["ok", "post"], "rate": 20, "duration": "3s", "connection": None}
+    plan = c.post("/api/runs/plan", json=body).json()
+    assert c.post("/api/runs", json={**body, "confirmed_hosts": plan["hosts"],
+                                     "confirmed_blocked_hosts": plan["blocked_hosts"]}).status_code == 202
     s = wait_state(c, "finished", timeout=60)
     reps = {a["name"]: a for a in s["report"]["apis"]}
     assert reps["ok"]["requests"] > 0 and reps["post"]["requests"] > 0
