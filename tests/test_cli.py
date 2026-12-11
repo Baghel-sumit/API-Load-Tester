@@ -1,5 +1,8 @@
 import gzip
 import json
+import os
+import signal
+import socket
 import textwrap
 from pathlib import Path
 
@@ -9,7 +12,10 @@ from typer.testing import CliRunner
 import loadtool.cli as cli
 import loadtool.engine as engine
 import loadtool.safety as safety
+from loadtool.cli import pick_port
 from loadtool.runner import K6Result
+
+from helpers import authed_client
 
 runner = CliRunner()
 
@@ -235,3 +241,72 @@ def test_report_table_not_truncated_when_not_a_terminal(tmp_path, fake_k6, env):
     args, _ = base_args(tmp_path, fake_k6)
     r = invoke(args + ["--yes"])
     assert "Error rate" in r.output and "Network errors" in r.output and "Achieved/s" in r.output
+
+
+# ---- loadtool ui ------------------------------------------------------------------
+
+
+def test_pick_port_falls_back_when_taken():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); s.listen()
+        taken = s.getsockname()[1]
+        assert pick_port(taken) != taken
+
+
+def test_pick_port_keeps_free_preferred_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free = s.getsockname()[1]
+    assert pick_port(free) == free
+
+
+def test_pick_port_zero_picks_a_real_port():
+    assert pick_port(0) > 0
+
+
+@pytest.fixture
+def ui_calls(monkeypatch):
+    calls = {"signals": {}}
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: calls.update(kw, app=app))
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: calls.update(url=url))
+    monkeypatch.setattr(cli.signal, "signal", lambda sig, h: calls["signals"].__setitem__(sig, h))
+    return calls
+
+
+def test_ui_command_starts_server(tmp_path, ui_calls):
+    calls = ui_calls
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", "0"])
+    assert r.exit_code == 0 and (tmp_path / "cols").is_dir()
+    assert calls["host"] == "127.0.0.1" and calls["url"].startswith("http://127.0.0.1:") and "?key=" in calls["url"]
+    assert calls["url"] in r.output
+
+
+def test_ui_command_uses_the_chosen_port_everywhere(tmp_path, ui_calls):
+    calls = ui_calls
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", "0",
+                                     "--results-dir", str(tmp_path / "res")])
+    assert r.exit_code == 0, r.output
+    port = calls["port"]
+    assert port > 0 and calls["url"].startswith(f"http://127.0.0.1:{port}/?key=")
+    assert f"loadtool UI: {calls['url']}  (Ctrl-C to stop)" in r.output
+    # create_app got the same concrete port: its Host check accepts it and the key works
+    key = calls["url"].split("?key=", 1)[1]
+    c = authed_client(calls["app"], key=key, port=port)
+    assert c.get("/api/collections").json() == []
+    assert c.get("/").status_code == 200
+
+
+def test_ui_no_open(tmp_path, ui_calls):
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", "0", "--no-open"])
+    assert r.exit_code == 0, r.output
+    assert "url" not in ui_calls and "?key=" in r.output
+
+
+def test_ui_sighup_becomes_sigterm(tmp_path, ui_calls, monkeypatch):
+    r = CliRunner().invoke(cli.app, ["ui", str(tmp_path / "cols"), "--port", "0", "--no-open"])
+    assert r.exit_code == 0, r.output
+    handler = ui_calls["signals"][signal.SIGHUP]
+    killed = []
+    monkeypatch.setattr(cli.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    handler(signal.SIGHUP, None)
+    assert killed == [(os.getpid(), signal.SIGTERM)]

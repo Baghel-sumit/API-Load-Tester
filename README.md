@@ -42,6 +42,46 @@ Unattended (CI):
 loadtool run apis.yaml --api create_order --rate 1000 --duration 2m --yes
 ```
 
+## Web UI
+
+```bash
+.venv/bin/loadtool ui                # opens http://127.0.0.1:8089/?key=… in your browser
+```
+
+`loadtool ui [COLLECTIONS_DIR] [--port 8089] [--results-dir results] [--k6 k6] [--no-open]`.
+Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop button).
+
+- **Collections:** every `*.yaml` / `*.yml` / `*.json` file in `COLLECTIONS_DIR`
+  (default `./collections`, created if missing) is a collection — the same file format
+  as `loadtool run` uses, so both see the same APIs. `collections/pidge-backend.yaml`
+  is the first one. Pick one in the sidebar, tick the APIs to run, edit an API or the
+  collection settings (`defaults`) in the Edit tab. Saving keeps the file's comments and
+  key order; if the file changed on disk meanwhile you're offered Reload or Overwrite.
+- **Variables** (`${VAR}`) are held in the server's memory only, never written to disk
+  or browser storage. A value comes from (highest first): typed in the panel → loaded
+  from Postman this session → the shell `loadtool ui` was started from. Run is disabled
+  while a needed variable is missing. After a restart, **Load Postman environment**
+  fills them in again from a Postman environment export (only variables the collection
+  uses are kept).
+- **Import Postman** takes a Collection v2.1 export (and optionally an environment) and
+  shows a preview before writing a **new** collection file. Folders are flattened into
+  names, `{{var}}` becomes `${VAR}` (values go to memory, not the file), a URL prefix
+  shared by every request becomes `defaults.base_url`, bearer auth becomes an
+  `Authorization` header and API-key auth a header (or query parameter), and Postman
+  dynamic values map to `{{uuid}}` / `{{timestamp_s}}` / `{{random_int:…}}` (others
+  become `{{uuid}}` with a warning). Skipped, with a warning in the preview: requests with
+  non-JSON bodies (form-data, urlencoded, file, GraphQL, raw text), unsupported methods
+  (e.g. OPTIONS), and requests without a URL; other auth types (basic, …) are dropped;
+  pre-request and test scripts are ignored (the preview shows how many).
+- **Runs:** one at a time. Run plans first and shows the same confirmation as the CLI
+  (targets, request counts, warnings). A target in `blocked_hosts` needs a deliberate
+  "I really mean to load-test …" tick. The Runs tab shows progress, a Stop button, k6's
+  live charts, the report (same numbers as the CLI), and past runs from `results/`.
+  Closing or reloading the tab doesn't stop a run.
+- **Security:** the server listens on 127.0.0.1 only and every request needs the random
+  key from the printed URL (it's set as a cookie on first load). Other websites you
+  have open can't drive it; anyone who can run commands as you on this machine can.
+
 ## The API file
 
 YAML or JSON. See `examples/apis.example.yaml`.

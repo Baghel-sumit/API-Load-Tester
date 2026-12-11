@@ -1,0 +1,27 @@
+# pidge_backend APIs for loadtool.
+# Secrets come from environment variables — export them before running:
+#   export RIDER_TOKEN=...   # rider access_token (raw, no "Bearer"), from /v1.0/rider/auth/password/verify
+
+defaults:
+  # Rider (SMP) API host. dev = store.dev.pidge.in, stg = api.stg.pidge.in
+  base_url: https://store.dev.pidge.in
+  headers:
+    Content-Type: application/json
+  # Never load-test production by accident.
+  blocked_hosts: ["api.pidge.in"]
+  thresholds:
+    p95_ms: 800
+    error_rate: 0.01
+
+apis:
+  # routes/rider.js -> rider_order_controller.get_orders_active_task
+  # Returns the rider's highest-priority rider_onride trip with trip details.
+  # NOTE: if the rider has no active trip it returns {} after a single query,
+  # so use a rider with an assigned/ongoing trip to exercise the full path.
+  - name: rider_active_task
+    method: GET
+    url: /v1.0/rider/orders/active-task
+    headers:
+      Authorization: "${RIDER_TOKEN}"
+    timeout: 10s
+    expect_status: [200]

@@ -1,19 +1,24 @@
-"""`loadtool run` — the command-line entry point."""
+"""`loadtool run` and `loadtool ui` — the command-line entry points."""
 from __future__ import annotations
 
 import os
+import secrets
+import signal
+import socket
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Optional
 
 import typer
+import uvicorn
 from rich.console import Console
 from rich.markup import escape
 
 from loadtool.config import ApiFile, ConfigError, load_api_file, parse_duration
 from loadtool.engine import RunRequest, execute_run, prepare_run
 from loadtool.report import render
-from loadtool.runner import K6Unavailable
+from loadtool.runner import K6Unavailable, free_port
 from loadtool.templates import validate_placeholders
 
 EXIT_OK, EXIT_BREACH, EXIT_USAGE, EXIT_K6, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
@@ -128,3 +133,48 @@ def run(
     if breaches:
         raise typer.Exit(EXIT_BREACH)
     raise typer.Exit(EXIT_OK)
+
+
+def pick_port(preferred: int) -> int:
+    """``preferred`` if it can be bound on 127.0.0.1, else a free port (also for 0)."""
+    if preferred:
+        try:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", preferred))
+            return preferred
+        except OSError:
+            pass
+    return free_port()
+
+
+def _sighup_to_sigterm(signum, frame) -> None:
+    # Closing the terminal sends SIGHUP, which would kill Python and leave k6 (run from a
+    # background thread, so the runner's own handlers aren't installed) generating load.
+    # SIGTERM takes uvicorn's graceful shutdown path, whose app lifespan stops k6.
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@app.command()
+def ui(
+    collections_dir: Path = typer.Argument(Path("collections"), metavar="[COLLECTIONS_DIR]",
+                                           help="Folder of collection files (created if missing)."),
+    port: int = typer.Option(8089, "--port", help="Port on 127.0.0.1 (a free one if taken; 0 = any)."),
+    results_dir: Path = typer.Option(Path("results"), "--results-dir"),
+    k6: str = typer.Option("k6", "--k6", help="Path to the k6 executable."),
+    no_open: bool = typer.Option(False, "--no-open", help="Don't open a browser tab."),
+) -> None:
+    """Start the local web UI (127.0.0.1 only) and open it in the browser."""
+    from loadtool.ui.app import create_app  # FastAPI is only needed here
+
+    collections_dir.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_urlsafe(24)
+    chosen = pick_port(port)
+    web = create_app(collections_dir, results_dir, k6, key=key, port=chosen,
+                     shell_env=dict(os.environ))
+    url = f"http://127.0.0.1:{chosen}/?key={key}"
+    typer.echo(f"loadtool UI: {url}  (Ctrl-C to stop)")
+    if not no_open:
+        webbrowser.open(url)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _sighup_to_sigterm)
+    uvicorn.run(web, host="127.0.0.1", port=chosen, log_level="warning")

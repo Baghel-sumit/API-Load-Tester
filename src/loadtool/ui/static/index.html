@@ -4,10 +4,90 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="lt-key" content="{{KEY}}">
+  <meta name="color-scheme" content="light dark">
   <title>loadtool</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <p>loadtool UI</p>
+  <header class="runbar">
+    <span class="brand">loadtool</span>
+    <label class="field">Rate
+      <input id="rate" type="number" min="1" step="1" value="1000" inputmode="numeric"> <span class="muted">/s</span>
+    </label>
+    <label class="field">Duration
+      <input id="duration" type="text" value="2m" size="5" title="e.g. 90s, 2m, 1h">
+    </label>
+    <label class="field">Connection
+      <select id="connection">
+        <option value="">from file</option>
+        <option value="reuse">reuse</option>
+        <option value="new">new</option>
+      </select>
+    </label>
+    <span class="spacer"></span>
+    <span id="run-reason" class="muted small"></span>
+    <span id="run-wrap"><button id="run-btn" class="primary" disabled>&#9654; Run 0 APIs</button></span>
+  </header>
+  <div id="run-error" class="banner error" hidden></div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="side-section">
+        <label class="small muted" for="collection">Collection</label>
+        <select id="collection"></select>
+        <div class="row gap">
+          <button id="add-api">+ API</button>
+          <button id="import-postman">Import Postman</button>
+        </div>
+      </div>
+
+      <div class="side-section">
+        <div class="row between">
+          <span class="section-title">APIs</span>
+          <span class="small">
+            <button id="select-all" class="link">all</button> /
+            <button id="select-none" class="link">none</button>
+          </span>
+        </div>
+        <div id="api-list" class="api-list"></div>
+      </div>
+
+      <div class="side-section">
+        <div class="section-title">Variables <span class="muted small">(memory only)</span></div>
+        <div id="vars" class="vars"></div>
+        <div class="row gap wrap">
+          <button id="load-env">Load Postman environment</button>
+          <input id="env-file" type="file" accept=".json,application/json" hidden>
+          <span id="env-status" class="muted small"></span>
+        </div>
+      </div>
+
+      <div class="side-section">
+        <button id="open-settings" class="link">Collection settings</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <nav class="tabs" role="tablist">
+        <button id="tab-edit" class="tab on" role="tab">Edit</button>
+        <button id="tab-runs" class="tab" role="tab">Runs</button>
+      </nav>
+      <section id="panel-edit" class="panel"></section>
+      <section id="panel-runs" class="panel" hidden>
+        <div id="current"></div>
+        <div id="report"></div>
+        <div class="card">
+          <div class="row between">
+            <span class="section-title">Past runs <span class="muted small">(from the results folder)</span></span>
+            <button id="refresh-runs" class="link small">refresh</button>
+          </div>
+          <div id="past"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" hidden></div>
   <script src="/static/app.js"></script>
 </body>
 </html>
