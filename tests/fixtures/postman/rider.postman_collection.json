@@ -1,0 +1,133 @@
+{
+  "info": {
+    "name": "Rider APIs",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://store.dev.pidge.in"
+    }
+  ],
+  "item": [
+    {
+      "name": "Rider",
+      "item": [
+        {
+          "name": "Active task",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/v1.0/rider/orders/active-task"
+            }
+          }
+        },
+        {
+          "name": "Assigned v2",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/v1.0/rider/orders/assigned-v2?getPricing=true"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "console.log('hi');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vendor",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/v1.0/store/channel/vendor/order"
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "abc.def.ghi",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"ref\": \"{{$guid}}\", \"ts\": \"{{$timestamp}}\", \"n\": \"{{$randomInt}}\"}"
+            }
+          }
+        },
+        {
+          "name": "Upload POD",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/v1.0/pod"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "pod.png"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Preflight",
+      "request": {
+        "method": "OPTIONS",
+        "url": {
+          "raw": "{{baseUrl}}/x"
+        }
+      }
+    },
+    {
+      "name": "No url",
+      "request": {
+        "method": "GET"
+      }
+    },
+    {
+      "name": "🚀",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/ping"
+      }
+    }
+  ]
+}
