@@ -26,3 +26,7 @@ testpaths = ["tests"]
 
 pythonpath = ["tests"]
 markers = ["integration: runs real k6 against a local mock server"]
+filterwarnings = [
+    # starlette 1.x prefers httpx2 for its TestClient; the plan pins httpx
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
