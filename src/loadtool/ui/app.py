@@ -9,21 +9,27 @@ header forces a CORS preflight we never grant), and writes carrying a foreign
 """
 from __future__ import annotations
 
+import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Literal, Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from loadtool.config import ConfigError
+from loadtool.config import ApiFile, ConfigError
+from loadtool.engine import BlockedHostError, PreparedRun, RunRequest, prepare_run
 from loadtool.postman import ImportPreview, build_preview, env_values, render_yaml
 from loadtool.store import CollectionStore, StoreError, VersionConflict
 from loadtool.templates import env_vars_used
+from loadtool.ui.runs import (InvalidRunId, RunBusy, RunManager, RunNotFound, dashboard_path,
+                              list_past_runs, read_past_run)
 from loadtool.ui.variables import Variables
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -80,6 +86,15 @@ class ImportBody(BaseModel):
     selected: list[int]
 
 
+class RunBody(BaseModel):
+    file: str
+    apis: list[str]
+    rate: Any = None  # validated by _rate for a clear message
+    duration: str
+    connection: Literal["reuse", "new"] | None = None
+    allow_blocked_host: bool = False
+
+
 # ---- helpers -----------------------------------------------------------------
 
 def _same(given: str | None, key: str) -> bool:
@@ -119,16 +134,37 @@ def _env_values(env: dict) -> dict[str, str]:
         raise ConfigError(f"could not read Postman environment: {e}") from None
 
 
+RATE_MESSAGE = "rate must be a whole number ≥ 1"
+
+
+def _rate(value: Any) -> int:
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(RATE_MESSAGE)
+    return value
+
+
 # ---- app ---------------------------------------------------------------------
 
 def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port: int,
                shell_env: Mapping[str, str]) -> FastAPI:
-    app = FastAPI(title="loadtool", openapi_url=None, docs_url=None, redoc_url=None)
     store = CollectionStore(collections_dir)
     variables = Variables(shell_env)
+    runs = RunManager(results_dir, k6)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:  # Ctrl-C on `loadtool ui`: stop k6 gracefully so the partial report is written
+            await asyncio.to_thread(runs.shutdown)
+
+    app = FastAPI(title="loadtool", openapi_url=None, docs_url=None, redoc_url=None,
+                  lifespan=lifespan)
     app.state.store = store
     app.state.variables = variables
-    app.state.runs = None  # Task 8 attaches the RunManager
+    app.state.runs = runs
 
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
@@ -158,6 +194,22 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
 
     @app.exception_handler(StoreError)
     async def _store_error(request: Request, exc: StoreError):
+        return _error(422, str(exc))
+
+    @app.exception_handler(BlockedHostError)
+    async def _blocked(request: Request, exc: BlockedHostError):
+        return JSONResponse({"error": str(exc), "blocked_hosts": exc.hosts}, status_code=422)
+
+    @app.exception_handler(RunBusy)
+    async def _busy(request: Request, exc: RunBusy):
+        return _error(409, str(exc))
+
+    @app.exception_handler(RunNotFound)
+    async def _no_run(request: Request, exc: RunNotFound):
+        return _error(404, str(exc))
+
+    @app.exception_handler(InvalidRunId)
+    async def _bad_run_id(request: Request, exc: InvalidRunId):
         return _error(422, str(exc))
 
     @app.exception_handler(ConfigError)
@@ -260,5 +312,50 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         file = store.write_new(body.file, render_yaml(preview, body.selected))
         variables.set_imported(preview.variables)
         return {"file": file}
+
+    # -- runs --------------------------------------------------------------
+    def prepare(body: RunBody, allow_blocked_host: bool) -> tuple[ApiFile, PreparedRun]:
+        rate = _rate(body.rate)
+        collection = store.load(body.file)
+        if collection.file_error:
+            raise ConfigError(collection.file_error)
+        api_file = collection.api_file()
+        env = {**shell_env, **variables.env_for(env_vars_used(api_file.apis))}
+        req = RunRequest(tuple(body.apis), rate, body.duration, body.connection,
+                         allow_blocked_host=allow_blocked_host)
+        return api_file, prepare_run(api_file, req, env, k6)
+
+    @app.post("/api/runs/plan")
+    def plan_run(body: RunBody):
+        # allow_blocked_host=True so the confirm dialog can show the block instead of an error
+        _, prepared = prepare(body, allow_blocked_host=True)
+        return {"confirmation": prepared.confirmation, "warnings": list(prepared.warnings),
+                "hosts": list(prepared.hosts), "blocked_hosts": list(prepared.blocked_hosts)}
+
+    @app.post("/api/runs", status_code=202)
+    def start_run(body: RunBody):
+        api_file, prepared = prepare(body, allow_blocked_host=body.allow_blocked_host)
+        needed = env_vars_used(s.api for s in prepared.plan.scenarios)
+        return {"id": runs.start(api_file, prepared, variables.env_for(needed))}
+
+    @app.get("/api/runs/current")
+    def current_run():
+        return runs.status()
+
+    @app.post("/api/runs/current/stop")
+    def stop_run():
+        return {"stopping": runs.stop()}
+
+    @app.get("/api/runs")
+    def past_runs():
+        return list_past_runs(results_dir)
+
+    @app.get("/api/runs/{run_id}")
+    def past_run(run_id: str):
+        return read_past_run(results_dir, run_id)
+
+    @app.get("/files/{run_id}/dashboard.html")
+    def run_dashboard(run_id: str):
+        return FileResponse(dashboard_path(results_dir, run_id), media_type="text/html")
 
     return app
