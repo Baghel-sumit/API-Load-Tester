@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,10 @@ class K6Result:
     dashboard_path: Path | None  # None when k6 skipped it (very short runs)
 
 
+def _raise_interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def _wait(proc: subprocess.Popen, timeout: float | None = None) -> int:
     return proc.wait(timeout=timeout)
 
@@ -64,17 +69,31 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6") -> K6Result:
     # SIGINT so k6 stops gracefully and flushes its outputs (a second SIGINT
     # would make k6 abort without writing them).
     proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+    # Because k6 is in its own session, it would outlive us if we were killed
+    # (CI job cancelled, terminal closed). Treat SIGTERM/SIGHUP like Ctrl-C.
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, _raise_interrupt)
     interrupted = False
+    code = -1
     try:
-        code = _wait(proc)
-    except KeyboardInterrupt:
-        interrupted = True
-        proc.send_signal(signal.SIGINT)
         try:
-            code = _wait(proc, GRACEFUL_STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()
             code = _wait(proc)
+        except KeyboardInterrupt:
+            interrupted = True
+            proc.send_signal(signal.SIGINT)
+            try:
+                code = _wait(proc, GRACEFUL_STOP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                code = _wait(proc)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if proc.poll() is None:  # never leave k6 generating load behind us
+            proc.kill()
+            proc.wait()
     return K6Result(exit_code=code, interrupted=interrupted, raw_path=raw,
                     summary_path=summary,
                     dashboard_path=dashboard if dashboard.exists() else None)

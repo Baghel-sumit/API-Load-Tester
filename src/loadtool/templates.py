@@ -65,7 +65,17 @@ def _check_one(api: ApiSpec, name: str, arg_text: str) -> None:
         raise ConfigError(f"{where}: random_int MIN ({lo}) is greater than MAX ({hi})")
 
 
+_CANDIDATE_RE = re.compile(r"\{\{(.*?)\}\}")
+
+
 def validate_placeholders(api: ApiSpec) -> None:
+    # Find anything that looks like {{...}} loosely, then validate it strictly, so a
+    # typo like {{uuid4}} is an error instead of being sent as literal text.
     for s in _api_strings(api):
-        for m in PLACEHOLDER_RE.finditer(s):
+        for cand in _CANDIDATE_RE.finditer(s):
+            m = PLACEHOLDER_RE.fullmatch(cand.group(0))
+            if not m:
+                name = cand.group(1).split(":")[0].strip()
+                raise ConfigError(f"api '{api.name}': unknown placeholder '{name}' "
+                                  f"(use {sorted(PLACEHOLDERS)})")
             _check_one(api, m.group(1), m.group(2))

@@ -204,3 +204,33 @@ def test_mixed_connection_needs_flag(tmp_path, fake_k6, env):
             "--results-dir", out, "--k6", fake_k6, "--yes"]
     assert invoke(base).exit_code == 2
     assert invoke(base + ["--connection", "new"]).exit_code == 0
+
+
+def test_env_checked_only_for_selected_apis(tmp_path, fake_k6, env):
+    p = tmp_path / "two.yaml"
+    p.write_text(textwrap.dedent("""
+        apis:
+          - {name: a, method: GET, url: https://h.test/a}
+          - {name: b, method: GET, url: https://h.test/b, headers: {X: "${OTHER_TOKEN}"}}
+    """))
+    args, _ = base_args(tmp_path, fake_k6, f=str(p))
+    r = invoke(args + ["--yes"])
+    assert r.exit_code == 0, r.output
+
+
+def test_env_var_base_url_cannot_bypass_blocked_hosts(tmp_path, fake_k6, env, monkeypatch):
+    monkeypatch.setenv("BASE_URL", "https://api.prod.example.com")
+    p = tmp_path / "envhost.yaml"
+    p.write_text(textwrap.dedent("""
+        defaults: {blocked_hosts: ["*.prod.example.com"]}
+        apis: [{name: a, method: GET, url: "${BASE_URL}/a"}]
+    """))
+    args, out = base_args(tmp_path, fake_k6, f=str(p))
+    r = invoke(args + ["--yes"])
+    assert r.exit_code == 2 and "api.prod.example.com" in r.output and not out.exists()
+
+
+def test_report_table_not_truncated_when_not_a_terminal(tmp_path, fake_k6, env):
+    args, _ = base_args(tmp_path, fake_k6)
+    r = invoke(args + ["--yes"])
+    assert "Error rate" in r.output and "Network errors" in r.output and "Achieved/s" in r.output

@@ -35,3 +35,10 @@ def test_confirmation_text():
     assert "Total: 1000/s, 120,000 requests" in t
     assert "Connection: reuse" in t
     assert "h.test" in t
+
+
+def test_env_var_host_is_resolved_for_blocking(monkeypatch):
+    monkeypatch.setenv("BASE_URL", "https://api.prod.example.com")
+    plan = build_run_plan(make_file(make_api("a", url="${BASE_URL}/v1/x")), ["a"], 10, 10)
+    assert blocked_targets(plan, ["*.prod.example.com"]) == ["api.prod.example.com"]
+    assert "Target: api.prod.example.com" in confirmation_text(plan)

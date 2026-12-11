@@ -62,7 +62,9 @@ YAML or JSON. See `examples/apis.example.yaml`.
 
 **Secrets:** write `${VAR_NAME}` anywhere in a URL, header or body. Values come from
 your environment when the test runs and are never written to the results folder.
-A missing variable stops the run before any request is sent.
+A missing variable (for the APIs you selected) stops the run before any request is sent.
+Hosts written as `${VAR}` are resolved for the confirmation screen and the
+`blocked_hosts` check.
 
 **Fresh values per request:** placeholders in URLs, headers and bodies:
 
@@ -100,9 +102,13 @@ over 15 minutes (large raw files).
 - **Achieved/s vs Target/s, Dropped** — if *Dropped* is above 0, k6 ran out of virtual
   users because responses were slow, so the target rate wasn't met. Raise
   `--max-vus` or treat it as a sign the service is saturated.
-- **p50…max** — latency in ms (nearest-rank percentiles over every request).
-- **Status codes / Network errors** — network errors (timeouts, connection
-  refused/reset) are listed by k6 error code, e.g. `1211` timeout, `1212` connection refused.
+- **p50…max** — latency in ms (nearest-rank percentiles over requests that got an HTTP
+  response; network errors are counted separately, not as 0 ms). "-" means none did.
+- **"achieved … is below target"** — printed in red when fewer than 95% of the requested
+  requests went out.
+- **Status codes / Network errors** — network errors are listed by k6 error code, e.g.
+  `1050` request timeout, `1211` connect timeout, `1212` connection refused
+  ([full list](https://grafana.com/docs/k6/latest/javascript-api/error-codes/)).
 - **Per-pod table** — only when `pod_header` is set and responses carry it. Requests
   without the header show as `(none)`. Values are shown as-is (pod name or upstream IP).
   To get such a header, have the service echo its pod name, or configure your ingress

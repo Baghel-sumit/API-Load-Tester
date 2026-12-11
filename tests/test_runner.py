@@ -85,3 +85,32 @@ def test_run_k6_interrupt_forwards_one_sigint(fake_k6, script, tmp_path, monkeyp
     assert r.interrupted
     assert signal_file.read_text().strip() == "SIGINT"
     assert r.raw_path.exists()  # k6 got to flush its outputs
+
+
+DRIVER = """
+import sys
+from pathlib import Path
+from loadtool.runner import run_k6
+r = run_k6(Path(sys.argv[1]), Path(sys.argv[2]), exe=sys.argv[3])
+print("interrupted" if r.interrupted else "finished", flush=True)
+"""
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_terminating_loadtool_stops_k6(fake_k6, script, tmp_path, monkeypatch, sig):
+    import os, signal, subprocess, sys
+    signal_file = tmp_path / "sig.txt"
+    ready = tmp_path / "ready"
+    env = {**os.environ, "FAKE_SLEEP": "20", "FAKE_SIGNAL_FILE": str(signal_file),
+           "FAKE_READY_FILE": str(ready)}
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    p = subprocess.Popen([sys.executable, str(driver), str(script), str(tmp_path), fake_k6],
+                         env=env, stdout=subprocess.PIPE, text=True)
+    deadline = time.time() + 10
+    while not ready.exists() and time.time() < deadline:
+        time.sleep(0.02)
+    p.send_signal(getattr(signal, sig))
+    out, _ = p.communicate(timeout=15)
+    assert signal_file.read_text().strip() == "SIGINT"   # k6 was told to stop
+    assert "interrupted" in out

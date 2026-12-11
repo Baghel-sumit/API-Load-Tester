@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ import yaml
 
 from loadtool.config import ConfigError
 from loadtool.plan import RunPlan
+from loadtool.templates import ENV_RE
 
 USER_CONFIG = Path.home() / ".config" / "loadtool" / "config.yaml"
 
@@ -29,9 +31,11 @@ def load_user_blocked_hosts(path: Path = USER_CONFIG) -> list[str]:
 
 
 def _hosts(plan: RunPlan) -> list[str]:
+    """Target hostnames, with ${VAR} resolved from the environment (never written anywhere)."""
     seen: list[str] = []
     for s in plan.scenarios:
-        host = (urlsplit(s.api.url).hostname or s.api.url).lower()
+        url = ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), s.api.url)
+        host = (urlsplit(url).hostname or url).lower()
         if host not in seen:
             seen.append(host)
     return seen

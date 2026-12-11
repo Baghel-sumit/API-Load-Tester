@@ -16,6 +16,7 @@ from loadtool.config import ApiSpec
 from loadtool.plan import RunPlan
 
 NO_POD = "(none)"
+UNDER_DELIVERY_RATIO = 0.95
 
 
 @dataclass
@@ -90,11 +91,13 @@ def _open(path: Path):
 
 class _Acc:
     def __init__(self) -> None:
-        self.values: list[float] = []
+        self.count = 0
+        self.values: list[float] = []  # latencies of requests that got an HTTP response
         self.status: dict[str, int] = defaultdict(int)
         self.net: dict[str, int] = defaultdict(int)
         self.errors = 0
         self.dropped = 0
+        self.pod_counts: dict[str, int] = defaultdict(int)
         self.pods: dict[str, list[float]] = defaultdict(list)
         self.pod_status: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
@@ -133,16 +136,22 @@ def aggregate(raw_path: Path, plan: RunPlan, interrupted: bool = False) -> Repor
                 acc = accs[name]
                 value = float(data.get("value", 0))
                 status = str(tags.get("status", "0"))
-                acc.values.append(value)
-                if status == "0":
-                    acc.net[str(tags.get("err") or "unknown")] += 1
-                else:
+                acc.count += 1
+                got_response = status != "0"
+                if got_response:
+                    acc.values.append(value)
                     acc.status[status] += 1
+                else:
+                    # Network errors (refused, reset, timeout) have no meaningful
+                    # latency; keep them out of the percentiles.
+                    acc.net[str(tags.get("err") or "unknown")] += 1
                 if _is_error(status, by_name[name].api):
                     acc.errors += 1
                 if plan.pod_header is not None:
                     pod = tags.get("pod") or NO_POD
-                    acc.pods[pod].append(value)
+                    acc.pod_counts[pod] += 1
+                    if got_response:
+                        acc.pods[pod].append(value)
                     acc.pod_status[pod][status] += 1
                 if "time" in data:
                     t = _parse_time(data["time"])
@@ -159,14 +168,14 @@ def aggregate(raw_path: Path, plan: RunPlan, interrupted: bool = False) -> Repor
     for s in plan.scenarios:
         acc = accs[s.api.name]
         vals = sorted(acc.values)
-        n = len(vals)
+        n = acc.count
         pods = None
         if plan.pod_header is not None:
             pods = [
-                PodRow(value=pod, requests=len(pv), share=len(pv) / n if n else 0.0,
-                       p95=_percentile(sorted(pv), 95),
+                PodRow(value=pod, requests=cnt, share=cnt / n if n else 0.0,
+                       p95=_percentile(sorted(acc.pods.get(pod, [])), 95),
                        status_counts=dict(sorted(acc.pod_status[pod].items())))
-                for pod, pv in acc.pods.items()
+                for pod, cnt in acc.pod_counts.items()
             ]
             pods.sort(key=lambda r: (-r.requests, r.value == NO_POD, r.value))
         apis.append(ApiReport(
@@ -189,6 +198,9 @@ def evaluate_thresholds(report: Report, plan: RunPlan) -> list[str]:
     for r in report.apis:
         th = specs[r.name].thresholds
         if not th.is_set():
+            continue
+        if r.requests == 0:
+            breaches.append(f"{r.name}: no requests completed")
             continue
         if th.p95_ms is not None and r.p95 is not None and r.p95 > th.p95_ms:
             breaches.append(f"{r.name}: p95 {r.p95:.0f}ms > {th.p95_ms:.0f}ms")
@@ -239,6 +251,11 @@ def render(report: Report, breaches: list[str], console: Console,
     if any(r.dropped for r in report.apis):
         console.print("[bold red]Some requests were dropped: k6 could not keep up with the target "
                       "rate (raise --max-vus or check the server's latency).[/]")
+    if not report.interrupted:
+        for r in report.apis:
+            if r.achieved_rate < UNDER_DELIVERY_RATIO * r.target_rate:
+                console.print(f"[bold red]{r.name}: achieved {r.achieved_rate:.1f}/s is below "
+                              f"target {r.target_rate}/s — the requested load was not delivered.[/]")
     for b in breaches:
         console.print(f"[bold red]✗ {b}[/]")
     if thresholds_configured and not breaches:

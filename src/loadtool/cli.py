@@ -93,14 +93,14 @@ def run(
 ) -> None:
     """Hit the selected APIs at a constant total rate and report the results."""
     console = Console(highlight=False)
+    if not console.is_terminal:
+        # CI logs / pipes: Rich would default to 80 columns and truncate the table.
+        console = Console(highlight=False, width=220)
     try:
         # 1. Load and validate everything that can fail before any request.
         api_file = load_api_file(api_file_path)
         for a in api_file.apis:
             validate_placeholders(a)
-        missing = missing_env(api_file.apis, os.environ)
-        if missing:
-            raise ConfigError(f"environment variable(s) not set: {', '.join(missing)}")
 
         # 2. Ask for whatever wasn't given as a flag.
         if not api or rate is None or duration is None:
@@ -113,6 +113,11 @@ def run(
         # 3. Plan.
         plan = build_run_plan(api_file, api, rate, parse_duration(duration),
                               connection_override=connection, vu_budget=max_vus)
+        # Env vars are needed only by the APIs actually being hit (and must be
+        # present before the blocked-host check resolves ${VAR} hosts).
+        missing = missing_env([s.api for s in plan.scenarios], os.environ)
+        if missing:
+            raise ConfigError(f"environment variable(s) not set: {', '.join(missing)}")
 
         # 4. Blocked hosts.
         patterns = list(api_file.blocked_hosts) + safety.load_user_blocked_hosts(safety.USER_CONFIG)

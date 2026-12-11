@@ -55,7 +55,7 @@ def basic_points():
 def test_basic_aggregation(tmp_path):
     r = aggregate(write_points(tmp_path, basic_points()), PLAN_A).apis[0]
     assert r.name == "a" and r.target_rate == 10
-    assert r.requests == 10 and (r.p50, r.p90, r.max) == (5, 9, 10)
+    assert r.requests == 10 and (r.p50, r.p90, r.max) == (5, 9, 9)  # status-0 point excluded
     assert r.status_counts == {"200": 8, "500": 1} and r.network_errors == {"1211": 1}
     assert r.errors == 2 and r.error_rate == pytest.approx(0.2)
     assert r.achieved_rate == pytest.approx(10 / 120)
@@ -171,3 +171,42 @@ def test_write_report_json(tmp_path):
     data = json.loads((tmp_path / "r.json").read_text())
     assert data["apis"][0]["name"] == "a" and data["breaches"] == ["x"]
     assert data["apis"][0]["pods"][0]["value"] == "p1"
+
+
+def test_network_errors_excluded_from_latency(tmp_path):
+    pts = [req(100), req(200), req(0, status="0", err="1212"), req(30000, status="0", err="1050")]
+    r = aggregate(write_points(tmp_path, pts), PLAN_A).apis[0]
+    assert (r.p50, r.max) == (100, 200) and r.requests == 4 and r.errors == 2
+
+
+def test_target_down_latency_is_none(tmp_path):
+    path = write_points(tmp_path, [req(0, status="0", err="1212") for _ in range(5)])
+    r = aggregate(path, PLAN_A).apis[0]
+    assert r.p50 is None and r.p95 is None and r.max is None
+
+
+def test_pod_p95_excludes_network_errors(tmp_path):
+    plan = build_run_plan(make_file(make_api("a"), pod_header="x-pod-name"), ["a"], 10, 60)
+    pts = [req(10, pod="p1"), req(0, status="0", err="1212")]
+    pods = {p.value: p for p in aggregate(write_points(tmp_path, pts), plan).apis[0].pods}
+    assert pods["p1"].p95 == 10 and pods["(none)"].p95 is None
+
+
+def test_under_delivery_warned(tmp_path):
+    # target 10/s for 120s = 1200 expected; only 10 requests arrived
+    c = Console(record=True, width=200)
+    render(aggregate(write_points(tmp_path, basic_points()), PLAN_A), [], c)
+    assert "below target" in c.export_text()
+
+
+def test_no_under_delivery_warning_when_on_target(tmp_path):
+    plan = build_run_plan(make_file(make_api("a")), ["a"], 5, 2)
+    c = Console(record=True, width=200)
+    render(aggregate(write_points(tmp_path, [req(1) for _ in range(10)]), plan), [], c)
+    assert "below target" not in c.export_text()
+
+
+def test_zero_requests_with_thresholds_is_breach(tmp_path):
+    plan = build_run_plan(make_file(make_api("a", thresholds=Thresholds(p95_ms=5))), ["a"], 10, 60)
+    rep = aggregate(write_points(tmp_path, []), plan)
+    assert evaluate_thresholds(rep, plan) == ["a: no requests completed"]

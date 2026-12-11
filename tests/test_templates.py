@@ -50,3 +50,10 @@ def test_invalid_placeholders(s, fragment):
 def test_invalid_placeholder_in_nested_body_names_api():
     with pytest.raises(ConfigError, match="api 'a'"):
         validate_placeholders(make_api(body={"x": [{"y": "{{bogus}}"}]}))
+
+
+@pytest.mark.parametrize("s", ["{{uuid4}}", "{{UUID}}", "{{timestampMs}}", "{{random-int:1:5}}",
+                               "x-{{ uuid 4 }}"])
+def test_mistyped_placeholders_rejected(s):
+    with pytest.raises(ConfigError, match="unknown placeholder"):
+        validate_placeholders(make_api(body={"v": s}))
