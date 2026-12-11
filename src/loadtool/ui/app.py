@@ -243,9 +243,9 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
     @app.post("/api/variables/postman-env")
     def load_postman_env(body: PostmanEnvBody):
         used = used_by(body.file)
-        values = _env_values(body.env)
+        values = {n: v for n, v in _env_values(body.env).items() if n in used and v != ""}
         variables.set_imported(values)
-        return {"loaded": len(used & values.keys())}
+        return {"loaded": len(values)}
 
     # -- Postman import ----------------------------------------------------
     @app.post("/api/import/preview")

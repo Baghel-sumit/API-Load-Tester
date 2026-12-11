@@ -22,7 +22,9 @@ class Variables:
                 self._typed[name] = value
 
     def set_imported(self, values: Mapping[str, str]) -> None:
-        self._imported.update(values)
+        # Postman exports often carry empty secrets; "" means "no value", as in set_typed,
+        # so it must not hide a shell value or count as set.
+        self._imported.update({name: value for name, value in values.items() if value != ""})
 
     def _layers(self) -> tuple[tuple[Source, dict[str, str]], ...]:
         return (("typed", self._typed), ("postman", self._imported), ("shell", self._shell))

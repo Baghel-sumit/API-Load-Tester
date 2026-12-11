@@ -222,13 +222,25 @@ def test_needed_ignores_broken_and_unnamed_apis(client, tmp_path):
     assert [x["name"] for x in vs] == ["A"]
 
 
-def test_postman_env_counts_only_used_vars(client):
+def test_postman_env_stores_only_used_vars(client):
     c = api(client)
     f, _ = new_collection(c, "v", {"name": "a", "method": "GET", "url": "https://h.test/${TOKEN}"})
     r = c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [
         {"key": "token", "value": "t", "enabled": True}, {"key": "unused", "value": "u", "enabled": True}]}})
     assert r.json() == {"loaded": 1}
-    assert c.post("/api/variables/reveal", json={"name": "UNUSED"}).json() == {"value": "u"}
+    assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "t"}
+    assert c.post("/api/variables/reveal", json={"name": "UNUSED"}).status_code == 404
+
+
+def test_empty_postman_value_keeps_shell_value(client):
+    c = api(client)
+    f, _ = new_collection(c, "v", {"name": "a", "method": "GET", "url": "https://h.test/${TOKEN}/${EMPTY}"})
+    r = c.post("/api/variables/postman-env", json={"file": f, "env": {"values": [
+        {"key": "token", "value": "", "enabled": True}, {"key": "empty", "value": None, "enabled": True}]}})
+    assert r.json() == {"loaded": 0}
+    assert c.post("/api/variables/needed", json={"file": f, "apis": ["a"]}).json()["variables"] == [
+        {"name": "EMPTY", "set": False, "source": None}, {"name": "TOKEN", "set": True, "source": "shell"}]
+    assert c.post("/api/variables/reveal", json={"name": "TOKEN"}).json() == {"value": "shell"}
 
 
 def test_import_rejects_existing_file_and_bad_collection(client):
@@ -270,4 +282,7 @@ def test_variables_precedence_and_env_for():
     assert v.value("D") is None and v.source("D") is None
     v.set_typed({"A": ""})
     assert v.source("A") == "postman"
+    v.set_imported({"B": "", "E": ""})
+    assert (v.value("B"), v.source("B")) == ("shell", "shell")
+    assert v.value("E") is None and v.source("E") is None
     assert v.env_for(["A", "B", "D"]) == {"A": "pm", "B": "shell"}
