@@ -85,3 +85,41 @@ def test_name_dedupes_against_collection():
 def test_imported_api_validates(tmp_path):
     r = parse_curl(CHROME, base_url="https://store.dev.pidge.in")
     validate_api_entry(r.api, {"base_url": "https://store.dev.pidge.in"}, tmp_path)
+
+
+def test_dollar_quote_inside_single_quotes_is_literal():
+    r = parse_curl("curl -H 'X-Api-Key: ab$cd$' -H 'a: b$' https://h.test/a")
+    assert list(r.variables.values()) == ["ab$cd$"]
+    assert r.api["headers"]["a"] == "b$"
+
+
+def test_dollar_in_double_quotes_and_ansi_still_decoded():
+    r = parse_curl('curl -H "a: x$y" -H $\'b: l1\\x41\\u00e9\\\'q\' https://h.test/a')
+    assert r.api["headers"] == {"a": "x$y", "b": "l1Aé'q"}
+
+
+def test_invalid_url_and_non_string():
+    with pytest.raises(CurlError, match="not valid"):
+        parse_curl("curl 'http://[abc/x'")
+    with pytest.raises(CurlError):
+        parse_curl(None)
+
+
+def test_url_userinfo_is_stripped():
+    r = parse_curl("curl https://bob:hunter2@h.test/x")
+    assert r.api["url"] == "https://h.test/x"
+    assert "basic auth (-u) not imported" in r.warnings
+    assert "hunter2" not in json.dumps(r.api) + json.dumps(r.warnings)
+
+
+def test_attached_form_rejected_and_warnings_never_echo_values():
+    with pytest.raises(CurlError, match="form"):
+        parse_curl("curl -Ffile=@x.png https://h.test")
+    r = parse_curl("curl -Zsecretval --opt=secretval2 -H 'Authorization: s3cr3t' https://h.test/a")
+    assert "unknown option -Z ignored" in r.warnings and "unknown option --opt ignored" in r.warnings
+    assert "secret" not in json.dumps(r.warnings) and "s3cr3t" not in json.dumps(r.warnings)
+
+
+def test_head_in_flag_group():
+    assert parse_curl("curl -sI https://h.test/").api["method"] == "HEAD"
+    assert parse_curl("curl -LI https://h.test/").api["method"] == "HEAD"

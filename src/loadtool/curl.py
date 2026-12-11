@@ -37,32 +37,98 @@ _IGNORED_VALUE_OPTS = {"-m", "--max-time", "--connect-timeout", "-o", "--output"
                        "--write-out", "--retry", "-x", "--proxy", "-c", "--cookie-jar",
                        "--resolve", "--retry-delay", "--max-redirs", "--cacert", "--cert",
                        "--key", "-E", "--interface", "--retry-max-time", "--limit-rate"}
-_SHORT_WITH_VALUE = {o for o in _VALUE_OPTS | _IGNORED_VALUE_OPTS if len(o) == 2}
-_FLAG_GROUP = re.compile(r"^-[skLSvi]{2,}$")
+_SHORT_WITH_VALUE = {o for o in _VALUE_OPTS | _IGNORED_VALUE_OPTS if len(o) == 2} | {"-F"}
+_FLAG_GROUP = re.compile(r"^-[skLSviI]{2,}$")
 _ANSI_ESC = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
-_ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 _VERSION_SEG = re.compile(r"^v\d+(\.\d+)*$", re.I)
 
 
-def _decode_ansi(m: re.Match) -> str:
+def _decode_ansi(raw: str) -> str:
     def esc(e: re.Match) -> str:
         c = e.group(1)
         if c[0] in "xu" and len(c) > 1:
             return chr(int(c[1:], 16))
         return {"n": "\n", "t": "\t", "r": "\r"}.get(c, c if c in "\\'\"" else "\\" + c)
-    return shlex.quote(_ANSI_ESC.sub(esc, m.group(1)))
+    return _ANSI_ESC.sub(esc, raw)
+
+
+def _split(text: str) -> list[str]:
+    """Shell-like word splitting: plain words, '...', "..." and ANSI-C $'...' (outside quotes only)."""
+    words: list[str] = []
+    cur: list[str] = []
+    in_word = False
+    i, n = 0, len(text)
+
+    def unbalanced() -> CurlError:
+        return CurlError("could not parse the command: no closing quotation")
+
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            if in_word:
+                words.append("".join(cur))
+                cur, in_word = [], False
+            i += 1
+        elif c == "\\":
+            if i + 1 >= n:
+                raise CurlError("could not parse the command: trailing backslash")
+            if text[i + 1] == "\n":
+                if in_word:
+                    words.append("".join(cur))
+                    cur, in_word = [], False
+            elif text[i + 1] == "\r" and text[i + 2:i + 3] == "\n":
+                i += 1
+                if in_word:
+                    words.append("".join(cur))
+                    cur, in_word = [], False
+            else:
+                cur.append(text[i + 1])
+                in_word = True
+            i += 2
+        elif c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise unbalanced()
+            cur.append(text[i + 1:j])
+            in_word, i = True, j + 1
+        elif c == "$" and text[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise unbalanced()
+            cur.append(_decode_ansi(text[i + 2:j]))
+            in_word, i = True, j + 1
+        elif c == '"':
+            j, buf = i + 1, []
+            while j < n and text[j] != '"':
+                if text[j] == "\\" and j + 1 < n and text[j + 1] in '\\"$`\n':
+                    if text[j + 1] != "\n":
+                        buf.append(text[j + 1])
+                    j += 2
+                else:
+                    buf.append(text[j])
+                    j += 1
+            if j >= n:
+                raise unbalanced()
+            cur.append("".join(buf))
+            in_word, i = True, j + 1
+        else:
+            cur.append(c)
+            in_word = True
+            i += 1
+    if in_word:
+        words.append("".join(cur))
+    return words
 
 
 def _tokenize(text: str) -> list[str]:
+    if not isinstance(text, str):
+        raise CurlError("paste a command that starts with curl")
     text = text.strip()
     if text.startswith("$ "):
         text = text[2:].lstrip()
-    text = re.sub(r"\\\r?\n", " ", text)
-    text = _ANSI_QUOTED.sub(_decode_ansi, text)
-    try:
-        tokens = shlex.split(text)
-    except ValueError as e:
-        raise CurlError(f"could not parse the command: {e}") from None
+    tokens = _split(text)
     if not tokens or tokens[0] != "curl":
         raise CurlError("paste a command that starts with curl")
     return tokens[1:]
@@ -112,6 +178,7 @@ def parse_curl(text: str, base_url: str | None = None,
             opt, value = tok[:2], tok[2:]
         elif _FLAG_GROUP.match(tok):
             warn(f"{tok} ignored")
+            head = head or "I" in tok
             continue
 
         takes_value = opt in _VALUE_OPTS or opt in _IGNORED_VALUE_OPTS or opt in (
@@ -158,7 +225,7 @@ def parse_curl(text: str, base_url: str | None = None,
         elif opt in _IGNORED_FLAGS or opt in _IGNORED_VALUE_OPTS:
             warn(f"{opt} ignored")
         else:
-            warn(f"unknown option {opt} ignored")
+            warn(f"unknown option {opt if tok.startswith('--') else tok[:2]} ignored")
 
     if not urls:
         raise CurlError("no URL found in the command")
@@ -168,6 +235,14 @@ def parse_curl(text: str, base_url: str | None = None,
     if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
         url = "https://" + url
         warn("url: no scheme, prefixed https://")
+    try:
+        urlsplit(url)
+    except ValueError:
+        raise CurlError("the URL is not valid") from None
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$", url, re.S)
+    if m and "@" in m.group(2):
+        url = m.group(1) + m.group(2).rsplit("@", 1)[1] + m.group(3)
+        warn("basic auth (-u) not imported")
 
     # headers: merge duplicates (case-insensitive); cookies join with "; "
     merged: dict[str, tuple[str, str]] = {}
