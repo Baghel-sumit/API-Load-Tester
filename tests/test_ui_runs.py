@@ -43,6 +43,14 @@ def blocked_f(cols):
     return "b.yaml"
 
 
+def wait_ready(ready, timeout=10):
+    end = time.time() + timeout
+    while not ready.exists():
+        if time.time() > end:
+            pytest.fail(f"fake k6 never signalled ready ({ready})")
+        time.sleep(0.05)
+
+
 def run_body(file, **kw):
     return {"file": file, "apis": ["a"], "rate": 10, "duration": "5s", "connection": None, **kw}
 
@@ -77,9 +85,7 @@ def test_shutdown_stops_running_k6(tmp_path, fake_k6, monkeypatch):
     prepared = prepare_run(f, RunRequest(("a",), 10, "5s"), env={}, k6=fake_k6)
     m = RunManager(tmp_path / "res", fake_k6)
     m.start(f, prepared, {})
-    for _ in range(100):
-        if ready.exists(): break
-        time.sleep(0.05)
+    wait_ready(ready)
     m.shutdown(timeout=10)
     assert sig.read_text().strip() == "SIGINT"
     s = m.status()
@@ -127,9 +133,7 @@ def test_running_status_fields(c, f, monkeypatch, tmp_path):
     assert s["id"] == run_id and s["apis"] == ["a"] and s["rate"] == 10 and s["duration_s"] == 5
     assert s["hosts"] == ["h.test"] and before - 1 <= s["started_at"] <= time.time()
     assert s["elapsed_s"] >= 0 and s["report"] is None and s["error"] is None
-    for _ in range(200):
-        if ready.exists(): break
-        time.sleep(0.05)
+    wait_ready(ready)
     s = c.get("/api/runs/current").json()
     assert s["folder"] and (tmp_path / "res" / s["folder"]).is_dir()
     c.post("/api/runs/current/stop")
@@ -214,7 +218,7 @@ def test_shell_env_used_for_prepare(tmp_path, cols, fake_k6, monkeypatch):
         assert p.status_code == 200 and p.json()["hosts"] == ["shell.test"]
 
 
-@pytest.mark.parametrize("rate", ["abc", 0, -3, 1.5, True, None])
+@pytest.mark.parametrize("rate", ["abc", "²", "١٠", 0, -3, 1.5, True, None])
 def test_rate_message(c, f, rate):
     r = c.post("/api/runs", json=run_body(f, rate=rate))
     assert r.status_code == 422 and r.json() == {"error": "rate must be a whole number ≥ 1"}
@@ -254,9 +258,7 @@ def test_app_shutdown_stops_run(tmp_path, cols, f, fake_k6, monkeypatch):
     app = create_app(cols, tmp_path / "res", fake_k6, "K", 8089, {})
     with authed_client(app) as c:
         assert c.post("/api/runs", json=run_body(f)).status_code == 202
-        for _ in range(200):
-            if ready.exists(): break
-            time.sleep(0.05)
+        wait_ready(ready)
     # leaving the client ran the lifespan shutdown
     assert sig.read_text().strip() == "SIGINT"
     s = app.state.runs.status()
@@ -329,6 +331,29 @@ def test_dashboard_file(c, tmp_path):
     (d / "dashboard.html").write_text("<html>dash</html>")
     r = c.get("/files/20261211-100000-a/dashboard.html")
     assert r.status_code == 200 and "dash" in r.text and r.headers["content-type"].startswith("text/html")
+    assert r.headers["content-security-policy"] == "sandbox allow-scripts"
     assert c.get("/files/.hidden/dashboard.html").status_code in (404, 422)
     c.cookies.clear()
     assert c.get("/files/20261211-100000-a/dashboard.html").status_code == 403
+
+
+def test_rate_accepts_ascii_digit_string(c, f):
+    assert c.post("/api/runs/plan", json=run_body(f, rate=" 12 ")).status_code == 200
+
+
+def test_thread_start_failure_rolls_back_to_idle(tmp_path, fake_k6, monkeypatch):
+    f = make_file(make_api("a"))
+    prepared = prepare_run(f, RunRequest(("a",), 10, "5s"), env={}, k6=fake_k6)
+    m = RunManager(tmp_path / "res", fake_k6)
+
+    def boom(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(threading.Thread, "start", boom)
+        with pytest.raises(RuntimeError):
+            m.start(f, prepared, {})
+    assert m.status()["state"] == "idle" and m.stop() is False
+    m.start(f, prepared, {})  # not blocked by the failed attempt
+    m.shutdown(timeout=10)
+    assert m.status()["state"] == "finished"

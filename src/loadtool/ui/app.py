@@ -10,6 +10,7 @@ header forces a CORS preflight we never grant), and writes carrying a foreign
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -135,10 +136,12 @@ def _env_values(env: dict) -> dict[str, str]:
 
 
 RATE_MESSAGE = "rate must be a whole number ≥ 1"
+DASHBOARD_CSP = "sandbox allow-scripts"
 
 
 def _rate(value: Any) -> int:
-    if isinstance(value, str) and value.strip().isdigit():
+    # ASCII digits only: str.isdigit() accepts e.g. "²", which int() rejects
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
         value = int(value.strip())
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(RATE_MESSAGE)
@@ -356,6 +359,10 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
 
     @app.get("/files/{run_id}/dashboard.html")
     def run_dashboard(run_id: str):
-        return FileResponse(dashboard_path(results_dir, run_id), media_type="text/html")
+        # k6's report embeds collection strings (names, URLs, maybe from Postman imports).
+        # Sandboxed to an opaque origin, its scripts can't use our cookie to read the key
+        # from "/" or call /api/*. (The k6 report needs no storage, so it still renders.)
+        return FileResponse(dashboard_path(results_dir, run_id), media_type="text/html",
+                            headers={"Content-Security-Policy": DASHBOARD_CSP})
 
     return app

@@ -65,10 +65,15 @@ class RunManager:
                          "rate": plan.total_rate, "duration_s": plan.duration_s,
                          "hosts": list(prepared.hosts), "started_at": time.time(), "port": port}
             self._stop = stop
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._work, args=(run_id, api_file, prepared, dict(extra_env), port, stop),
                 name=f"loadtool-run-{run_id}", daemon=True)
-            self._thread.start()
+            try:
+                thread.start()
+            except BaseException:
+                self._run, self._stop = dict(_IDLE), None  # never stuck "running" without a thread
+                raise
+            self._thread = thread
         return run_id
 
     def _update(self, run_id: str, **fields) -> None:
