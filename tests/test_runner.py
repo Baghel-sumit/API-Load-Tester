@@ -138,14 +138,48 @@ def test_run_k6_stop_event(fake_k6, script, tmp_path, monkeypatch):
     box = {}
     t = threading.Thread(target=lambda: box.update(r=run_k6(script, tmp_path, exe=fake_k6, stop_event=stop)))
     t.start()
-    for _ in range(100):
-        if ready.exists():
-            break
-        time.sleep(0.05)
+    _wait_ready(ready)
     stop.set()
     t.join(10)
     assert not t.is_alive() and box["r"].interrupted
     assert sig.read_text().strip() == "SIGINT"
+
+
+def _wait_ready(ready):
+    for _ in range(100):
+        if ready.exists():
+            return
+        time.sleep(0.05)
+    pytest.fail("fake k6 never became ready")
+
+
+def test_run_k6_stop_event_kills_when_graceful_stop_times_out(fake_k6, script, tmp_path, monkeypatch):
+    sig, ready = tmp_path / "sig", tmp_path / "ready"
+    monkeypatch.setenv("FAKE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_IGNORE_INT", "1")
+    monkeypatch.setenv("FAKE_SIGNAL_FILE", str(sig))
+    monkeypatch.setenv("FAKE_READY_FILE", str(ready))
+    monkeypatch.setattr(runner, "GRACEFUL_STOP_TIMEOUT_S", 0.5)
+    stop = threading.Event()
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=run_k6(script, tmp_path, exe=fake_k6, stop_event=stop)))
+    t.start()
+    _wait_ready(ready)
+    stop.set()
+    t.join(10)
+    assert not t.is_alive() and box["r"].interrupted
+    assert sig.read_text().strip() == "SIGINT"
+
+
+def test_run_k6_extra_env_cannot_override_managed_dashboard_keys(fake_k6, script, tmp_path, monkeypatch):
+    args_file = tmp_path / "args.txt"
+    monkeypatch.setenv("FAKE_ARGS_FILE", str(args_file))
+    run_k6(script, tmp_path, exe=fake_k6, dashboard_port=5665,
+           extra_env={"K6_WEB_DASHBOARD_HOST": "0.0.0.0", "K6_WEB_DASHBOARD_PORT": "1",
+                      "K6_WEB_DASHBOARD_EXPORT": str(tmp_path / "evil.html")})
+    rec = args_file.read_text()
+    assert "host=127.0.0.1" in rec and "port=5665" in rec
+    assert f"export={tmp_path / 'dashboard.html'}" in rec
 
 
 def test_free_port_is_bindable():

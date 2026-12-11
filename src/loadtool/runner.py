@@ -82,6 +82,7 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6",
     dashboard = out_dir / "dashboard.html"
     env = {
         **os.environ,
+        **(extra_env or {}),  # before managed keys: ours must win
         "K6_WEB_DASHBOARD": "true",
         # -1: export only, don't open a local web server
         "K6_WEB_DASHBOARD_PORT": str(dashboard_port),
@@ -89,7 +90,6 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6",
     }
     if dashboard_port != -1:
         env["K6_WEB_DASHBOARD_HOST"] = "127.0.0.1"
-    env.update(extra_env or {})
     cmd = [exe, "run", "--summary-export", str(summary), "--out", f"json={raw}", str(script_path)]
     # Own session: a terminal Ctrl-C reaches only us, and we forward exactly one
     # SIGINT so k6 stops gracefully and flushes its outputs (a second SIGINT
@@ -113,7 +113,7 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6",
                 code = _wait(proc, GRACEFUL_STOP_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                code = _wait(proc) if stop_event is None else _wait_or_stop(proc, stop_event)
+                code = _wait(proc)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

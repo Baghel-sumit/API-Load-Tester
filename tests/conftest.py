@@ -8,6 +8,7 @@ FAKE_K6 = r"""#!/bin/sh
 # Fake k6 for tests. Behaviour controlled by env vars:
 #   FAKE_VERSION, FAKE_RAW (file copied to the --out json= path), FAKE_EXIT,
 #   FAKE_SLEEP (seconds; traps SIGINT and records it in FAKE_SIGNAL_FILE),
+#   FAKE_IGNORE_INT (with FAKE_SLEEP: SIGINT is recorded but k6 keeps running),
 #   FAKE_ARGS_FILE (records argv and dashboard env), FAKE_NO_DASHBOARD.
 if [ "$1" = "version" ]; then
   echo "${FAKE_VERSION:-k6 v0.52.0 (go1.22, darwin/arm64)}"
@@ -28,6 +29,10 @@ if [ -n "$FAKE_SLEEP" ]; then
   trap 'echo SIGINT > "$FAKE_SIGNAL_FILE"; kill $! 2>/dev/null' INT
   sleep "$FAKE_SLEEP" &
   [ -n "$FAKE_READY_FILE" ] && touch "$FAKE_READY_FILE"
+  if [ -n "$FAKE_IGNORE_INT" ]; then
+    trap 'echo SIGINT > "$FAKE_SIGNAL_FILE"' INT
+    while :; do wait $!; done
+  fi
   wait $!
 fi
 echo '{}' > "$summary"
