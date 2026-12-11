@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 import loadtool.cli as cli
+import loadtool.engine as engine
 import loadtool.safety as safety
 from loadtool.runner import K6Result
 
@@ -181,11 +182,11 @@ def test_k6_failure_exit_3(tmp_path, fake_k6, env, monkeypatch):
 def test_interrupted_exit_130(tmp_path, fake_k6, env, monkeypatch):
     raw = Path(canned_raw(tmp_path))
 
-    def fake_run(script_path, out_dir, exe="k6"):
+    def fake_run(script_path, out_dir, exe="k6", **kwargs):
         return K6Result(exit_code=0, interrupted=True, raw_path=raw,
                         summary_path=out_dir / "summary.json", dashboard_path=None)
 
-    monkeypatch.setattr(cli, "run_k6", fake_run)
+    monkeypatch.setattr(engine, "run_k6", fake_run)
     args, out = base_args(tmp_path, fake_k6)
     r = invoke(args + ["--yes"])
     assert r.exit_code == 130 and "INTERRUPTED" in r.output

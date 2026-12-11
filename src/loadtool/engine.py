@@ -99,8 +99,7 @@ def make_results_dir(root: Path, plan: RunPlan) -> Path:
 def execute_run(api_file: ApiFile, prepared: PreparedRun, results_root: Path, k6: str = "k6",
                 extra_env: Mapping[str, str] | None = None, dashboard_port: int = -1,
                 stop_event: threading.Event | None = None,
-                on_started: Callable[[Path], None] | None = None,
-                run_k6_fn: Callable[..., K6Result] = run_k6) -> RunOutcome:
+                on_started: Callable[[Path], None] | None = None) -> RunOutcome:
     plan = prepared.plan
     out = make_results_dir(results_root, plan)
     if on_started is not None:
@@ -109,16 +108,8 @@ def execute_run(api_file: ApiFile, prepared: PreparedRun, results_root: Path, k6
     script_path.write_text(generate_script(plan))
     (out / ("apis" + (api_file.path.suffix or ".yaml"))).write_text(api_file.source_text)
 
-    # Only pass the optional knobs when set, so a minimal runner stand-in
-    # (as used by the CLI tests) keeps working.
-    opts: dict = {}
-    if extra_env:
-        opts["extra_env"] = extra_env
-    if dashboard_port != -1:
-        opts["dashboard_port"] = dashboard_port
-    if stop_event is not None:
-        opts["stop_event"] = stop_event
-    result = run_k6_fn(script_path, out, exe=k6, **opts)
+    result = run_k6(script_path, out, exe=k6, extra_env=extra_env,
+                    dashboard_port=dashboard_port, stop_event=stop_event)
     report = aggregate(result.raw_path, plan, interrupted=result.interrupted)
     breaches = evaluate_thresholds(report, plan)
     thresholds_set = any(s.api.thresholds.is_set() for s in plan.scenarios)

@@ -13,7 +13,7 @@ from rich.markup import escape
 from loadtool.config import ApiFile, ConfigError, load_api_file, parse_duration
 from loadtool.engine import RunRequest, execute_run, prepare_run
 from loadtool.report import render
-from loadtool.runner import K6Unavailable, run_k6
+from loadtool.runner import K6Unavailable
 from loadtool.templates import validate_placeholders
 
 EXIT_OK, EXIT_BREACH, EXIT_USAGE, EXIT_K6, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
@@ -112,7 +112,7 @@ def run(
         raise typer.Exit(EXIT_OK)
 
     # 7-9. Results folder, run, report.
-    outcome = execute_run(api_file, prepared, results_dir, k6=k6, run_k6_fn=run_k6)
+    outcome = execute_run(api_file, prepared, results_dir, k6=k6)
     result, out, breaches = outcome.k6, outcome.out_dir, outcome.breaches
     render(outcome.report, breaches, console, thresholds_configured=outcome.thresholds_configured)
     console.print(f"Results saved in {out}", soft_wrap=True)
