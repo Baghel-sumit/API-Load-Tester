@@ -1,0 +1,87 @@
+import time
+
+import pytest
+
+import loadtool.runner as runner
+from loadtool.runner import K6Unavailable, check_k6, run_k6
+
+
+@pytest.fixture
+def script(tmp_path):
+    p = tmp_path / "script.js"
+    p.write_text("// test")
+    return p
+
+
+def test_check_k6_versions(fake_k6, monkeypatch):
+    assert check_k6(fake_k6) == (0, 52, 0)
+    monkeypatch.setenv("FAKE_VERSION", "k6 v2.4.0 (commit/devel, go1.27.4, darwin/arm64)")
+    assert check_k6(fake_k6) == (2, 4, 0)
+
+
+def test_check_k6_too_old(fake_k6, monkeypatch):
+    monkeypatch.setenv("FAKE_VERSION", "k6 v0.45.1 (go1.20)")
+    with pytest.raises(K6Unavailable, match="0.49"):
+        check_k6(fake_k6)
+
+
+def test_check_k6_unparseable(fake_k6, monkeypatch):
+    monkeypatch.setenv("FAKE_VERSION", "something else")
+    with pytest.raises(K6Unavailable):
+        check_k6(fake_k6)
+
+
+def test_check_k6_missing():
+    with pytest.raises(K6Unavailable, match="brew install k6"):
+        check_k6("/nonexistent/k6")
+
+
+def test_run_k6_paths_and_exit(fake_k6, script, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    args_file = tmp_path / "args.txt"
+    monkeypatch.setenv("FAKE_ARGS_FILE", str(args_file))
+    r = run_k6(script, out, exe=fake_k6)
+    assert r.exit_code == 0 and not r.interrupted
+    assert r.raw_path == out / "raw.json.gz" and r.raw_path.exists()
+    assert r.summary_path == out / "summary.json" and r.summary_path.exists()
+    assert r.dashboard_path == out / "dashboard.html"
+    recorded = args_file.read_text()
+    assert "dash=true" in recorded and "port=-1" in recorded
+    assert f"export={out / 'dashboard.html'}" in recorded
+
+
+def test_run_k6_no_dashboard_for_short_runs(fake_k6, script, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_DASHBOARD", "1")
+    assert run_k6(script, tmp_path, exe=fake_k6).dashboard_path is None
+
+
+def test_run_k6_nonzero_exit(fake_k6, script, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_EXIT", "107")
+    r = run_k6(script, tmp_path, exe=fake_k6)
+    assert r.exit_code == 107 and not r.interrupted
+
+
+def test_run_k6_interrupt_forwards_one_sigint(fake_k6, script, tmp_path, monkeypatch):
+    signal_file = tmp_path / "sig.txt"
+    monkeypatch.setenv("FAKE_SLEEP", "20")
+    monkeypatch.setenv("FAKE_SIGNAL_FILE", str(signal_file))
+    ready = tmp_path / "ready"
+    monkeypatch.setenv("FAKE_READY_FILE", str(ready))
+    real_wait = runner._wait
+    calls = {"n": 0}
+
+    def wait_then_ctrl_c(proc, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            deadline = time.time() + 10
+            while not ready.exists() and time.time() < deadline:
+                time.sleep(0.02)  # wait until the fake k6 has installed its SIGINT trap
+            raise KeyboardInterrupt
+        return real_wait(proc, timeout)
+
+    monkeypatch.setattr(runner, "_wait", wait_then_ctrl_c)
+    r = run_k6(script, tmp_path, exe=fake_k6)
+    assert r.interrupted
+    assert signal_file.read_text().strip() == "SIGINT"
+    assert r.raw_path.exists()  # k6 got to flush its outputs
