@@ -92,3 +92,16 @@ def test_list_sorted_and_create_collision(tmp_path):
         s.create("zed")
     with pytest.raises(StoreError):
         s.create("!!!")
+
+
+def test_save_preserves_untouched_lines_byte_for_byte(tmp_path):
+    (tmp_path / "c.yaml").write_text(SRC); s = CollectionStore(tmp_path)
+    s.save_api("c.yaml", 0, {"name": "a", "method": "POST", "url": "/a"}, s.read("c.yaml")["version"])
+    lines = (tmp_path / "c.yaml").read_text().splitlines()
+    assert lines == SRC.replace("method: GET", "method: POST").splitlines()
+
+
+def test_save_keeps_file_mode(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text(SRC); p.chmod(0o644); s = CollectionStore(tmp_path)
+    s.save_api("c.yaml", 0, {"name": "a", "method": "GET", "url": "/b"}, s.read("c.yaml")["version"])
+    assert (p.stat().st_mode & 0o777) == 0o644

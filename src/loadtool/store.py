@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -25,9 +26,23 @@ class VersionConflict(StoreError):
     pass
 
 
-def _yaml() -> YAML:
+def _yaml(text: str = "") -> YAML:
     y = YAML()
     y.preserve_quotes = True
+    # Mirror the file's list layout so hand-edited indentation survives a save.
+    parent = 0
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        m = re.match(r"-\s+", stripped)
+        if m:
+            if indent > parent:
+                y.indent(mapping=2, sequence=indent - parent + m.end(), offset=indent - parent)
+            break
+        if stripped.endswith(":"):
+            parent = indent
     return y
 
 
@@ -95,6 +110,12 @@ class CollectionStore:
         try:
             with os.fdopen(fd, "w") as f:
                 f.write(text)
+            if path.exists():
+                shutil.copymode(path, tmp)
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(tmp, 0o666 & ~umask)
             os.replace(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -132,11 +153,11 @@ class CollectionStore:
             raise StoreError(f"could not parse '{path.name}': top level must be a mapping")
         return data
 
-    def _dump(self, path: Path, data) -> str:
+    def _dump(self, path: Path, data, source: str = "") -> str:
         if path.suffix.lower() == ".json":
             return json.dumps(data, indent=2) + "\n"
         buf = io.StringIO()
-        _yaml().dump(data, buf)
+        _yaml(source).dump(data, buf)
         return buf.getvalue()
 
     @staticmethod
@@ -163,6 +184,7 @@ class CollectionStore:
                  force: bool = False) -> str:
         path = self._existing(file)
         self._check(path, version, force)
+        source = path.read_text()
         data = self._load_doc(path)
         apis = self._apis(data)
         if index is not None and not 0 <= index < len(apis):
@@ -176,23 +198,25 @@ class CollectionStore:
             _sync(apis[index], raw)
         else:
             apis[index] = raw
-        return self._write(path, self._dump(path, data))
+        return self._write(path, self._dump(path, data, source))
 
     def delete_api(self, file: str, index: int, version: str, force: bool = False) -> str:
         path = self._existing(file)
         self._check(path, version, force)
+        source = path.read_text()
         data = self._load_doc(path)
         apis = self._apis(data)
         if not 0 <= index < len(apis):
             raise StoreError("api index out of range")
         del apis[index]
-        return self._write(path, self._dump(path, data))
+        return self._write(path, self._dump(path, data, source))
 
     def save_defaults(self, file: str, defaults: dict, version: str,
                       force: bool = False) -> str:
         path = self._existing(file)
         self._check(path, version, force)
         validate_defaults(defaults)
+        source = path.read_text()
         data = self._load_doc(path)
         _sync(self._defaults(data), defaults)
-        return self._write(path, self._dump(path, data))
+        return self._write(path, self._dump(path, data, source))
