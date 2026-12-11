@@ -3,7 +3,8 @@ import textwrap
 
 import pytest
 
-from loadtool.config import ConfigError, Thresholds, load_api_file, parse_duration
+from loadtool.config import (ConfigError, Thresholds, load_api_file, load_collection,
+                             parse_duration, validate_api_entry)
 
 
 def write(tmp_path, text, name="apis.yaml"):
@@ -153,3 +154,54 @@ def test_error_names_the_api(tmp_path):
 def test_missing_file(tmp_path):
     with pytest.raises(ConfigError, match="nope.yaml"):
         load_api_file(tmp_path / "nope.yaml")
+
+
+def test_collection_allows_empty_apis(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("defaults: {}\napis: []\n")
+    c = load_collection(p)
+    assert c.file_error is None and c.apis == () and c.api_file().apis == ()
+
+
+def test_collection_keeps_good_apis_when_one_is_bad(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("apis:\n- {name: ok, method: GET, url: 'https://h.test/a'}\n"
+                 "- {name: bad, method: FETCH, url: 'https://h.test/b'}\n"
+                 "- {name: ph, method: GET, url: 'https://h.test/{{nope}}'}\n")
+    c = load_collection(p)
+    assert c.apis[0].name == "ok" and c.apis[1] is None and c.apis[2] is None
+    assert "invalid method" in c.api_errors[1]
+    assert "unknown placeholder 'nope'" in c.api_errors[2]
+    assert [a.name for a in c.api_file().apis] == ["ok"]
+
+
+def test_collection_duplicate_name_flags_second(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("apis:\n- {name: a, method: GET, url: 'https://h.test/1'}\n"
+                 "- {name: a, method: GET, url: 'https://h.test/2'}\n")
+    c = load_collection(p)
+    assert c.api_errors[0] is None and c.api_errors[1] == "duplicate api name 'a'"
+
+
+def test_collection_file_errors(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("apis: [\n")
+    assert "could not parse" in load_collection(p).file_error
+    p.write_text("defaults: [1]\napis: []\n")
+    assert load_collection(p).file_error == "defaults must be a mapping"
+
+
+def test_collection_non_mapping_entry_kept_as_empty_raw(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("apis:\n- 5\n")
+    c = load_collection(p)
+    assert c.raw_apis == ({},) and c.apis == (None,) and "must be a mapping" in c.api_errors[0]
+
+
+def test_strict_loader_unchanged_on_empty(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("apis: []\n")
+    with pytest.raises(ConfigError, match="no apis defined"):
+        load_api_file(p)
+
+
+def test_validate_api_entry_checks_other_names(tmp_path):
+    raw = {"name": "a", "method": "GET", "url": "https://h.test/x"}
+    with pytest.raises(ConfigError, match="duplicate api name 'a'"):
+        validate_api_entry(raw, {}, tmp_path, other_names={"a"})
