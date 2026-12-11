@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loadtool"
+version = "0.1.0"
+description = "Constant-rate API load testing CLI driving k6"
+requires-python = ">=3.10"
+dependencies = ["typer", "questionary", "pyyaml", "rich"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+loadtool = "loadtool.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
