@@ -205,3 +205,9 @@ def test_validate_api_entry_checks_other_names(tmp_path):
     raw = {"name": "a", "method": "GET", "url": "https://h.test/x"}
     with pytest.raises(ConfigError, match="duplicate api name 'a'"):
         validate_api_entry(raw, {}, tmp_path, other_names={"a"})
+
+
+def test_strict_loader_empty_apis_reported_before_bad_defaults_headers(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("defaults: {headers: [1]}\napis: []\n")
+    with pytest.raises(ConfigError, match="no apis defined"):
+        load_api_file(p)

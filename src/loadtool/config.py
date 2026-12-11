@@ -202,7 +202,8 @@ def _read_data(path: Path) -> tuple[str, dict]:
 
 def _read_defaults(data: dict) -> dict:
     defaults = data.get("defaults") or {}
-    validate_defaults(defaults)
+    if not isinstance(defaults, dict):
+        raise ConfigError("defaults must be a mapping")
     return defaults
 
 
