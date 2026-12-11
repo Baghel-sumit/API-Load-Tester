@@ -262,7 +262,9 @@ def render(report: Report, breaches: list[str], console: Console,
         console.print("[bold green]All thresholds passed[/]")
 
 
-def write_report_json(report: Report, breaches: list[str], path: Path) -> None:
+def write_report_json(report: Report, breaches: list[str], path: Path,
+                      thresholds_configured: bool = False) -> None:
     data = asdict(report)
     data["breaches"] = list(breaches)
+    data["thresholds_configured"] = thresholds_configured
     Path(path).write_text(json.dumps(data, indent=2))

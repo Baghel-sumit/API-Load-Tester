@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -12,13 +10,11 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from loadtool import safety
 from loadtool.config import ApiFile, ConfigError, load_api_file, parse_duration
-from loadtool.plan import RunPlan, build_run_plan
-from loadtool.report import aggregate, evaluate_thresholds, render, write_report_json
-from loadtool.runner import K6Unavailable, check_k6, run_k6
-from loadtool.script import generate_script
-from loadtool.templates import missing_env, validate_placeholders
+from loadtool.engine import RunRequest, execute_run, prepare_run
+from loadtool.report import render
+from loadtool.runner import K6Unavailable, run_k6
+from loadtool.templates import validate_placeholders
 
 EXIT_OK, EXIT_BREACH, EXIT_USAGE, EXIT_K6, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
 
@@ -64,19 +60,6 @@ def _prompt_missing(api_file: ApiFile, apis, rate, duration):
     return apis, rate, duration
 
 
-def _results_dir(root: Path, plan: RunPlan) -> Path:
-    names = "+".join(s.api.name for s in plan.scenarios)
-    names = re.sub(r"[^A-Za-z0-9_.+-]", "_", names)[:60]
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    d = root / f"{stamp}-{names}"
-    n = 1
-    while d.exists():
-        n += 1
-        d = root / f"{stamp}-{names}-{n}"
-    d.mkdir(parents=True)
-    return d
-
-
 @app.command()
 def run(
     api_file_path: Path = typer.Argument(..., metavar="API_FILE", help="YAML/JSON file listing the APIs."),
@@ -110,24 +93,10 @@ def run(
                 raise ConfigError(f"not running interactively; pass {', '.join(need)}")
             api, rate, duration = _prompt_missing(api_file, api, rate, duration)
 
-        # 3. Plan.
-        plan = build_run_plan(api_file, api, rate, parse_duration(duration),
-                              connection_override=connection, vu_budget=max_vus)
-        # Env vars are needed only by the APIs actually being hit (and must be
-        # present before the blocked-host check resolves ${VAR} hosts).
-        missing = missing_env([s.api for s in plan.scenarios], os.environ)
-        if missing:
-            raise ConfigError(f"environment variable(s) not set: {', '.join(missing)}")
-
-        # 4. Blocked hosts.
-        patterns = list(api_file.blocked_hosts) + safety.load_user_blocked_hosts(safety.USER_CONFIG)
-        blocked = safety.blocked_targets(plan, patterns)
-        if blocked and not allow_blocked_host:
-            raise ConfigError(f"target host(s) {', '.join(blocked)} match blocked_hosts; "
-                              "pass --allow-blocked-host if you really mean it")
-
-        # 5. k6 present?
-        check_k6(k6)
+        # 3. Plan, env, blocked hosts and k6 checks (shared with the UI).
+        req = RunRequest(tuple(api), rate, duration, connection=connection, max_vus=max_vus,
+                         allow_blocked_host=allow_blocked_host)
+        prepared = prepare_run(api_file, req, os.environ, k6)
     except (ConfigError, K6Unavailable) as e:
         raise _fail(console, str(e))
     except KeyboardInterrupt:
@@ -135,28 +104,17 @@ def run(
         raise typer.Exit(EXIT_OK)
 
     # 6. Confirm.
-    for w in plan.warnings:
+    for w in prepared.warnings:
         console.print(f"[yellow]Warning: {escape(w)}[/]", soft_wrap=True)
-    console.print(escape(safety.confirmation_text(plan)), soft_wrap=True)
+    console.print(escape(prepared.confirmation), soft_wrap=True)
     if not yes and not typer.confirm("Proceed?", default=False):
         console.print("Aborted")
         raise typer.Exit(EXIT_OK)
 
-    # 7. Results folder.
-    out = _results_dir(results_dir, plan)
-    script_path = out / "script.js"
-    script_path.write_text(generate_script(plan))
-    (out / ("apis" + (api_file.path.suffix or ".yaml"))).write_text(api_file.source_text)
-
-    # 8. Run.
-    result = run_k6(script_path, out, exe=k6)
-
-    # 9. Report.
-    report = aggregate(result.raw_path, plan, interrupted=result.interrupted)
-    breaches = evaluate_thresholds(report, plan)
-    thresholds_set = any(s.api.thresholds.is_set() for s in plan.scenarios)
-    render(report, breaches, console, thresholds_configured=thresholds_set)
-    write_report_json(report, breaches, out / "report.json")
+    # 7-9. Results folder, run, report.
+    outcome = execute_run(api_file, prepared, results_dir, k6=k6, run_k6_fn=run_k6)
+    result, out, breaches = outcome.k6, outcome.out_dir, outcome.breaches
+    render(outcome.report, breaches, console, thresholds_configured=outcome.thresholds_configured)
     console.print(f"Results saved in {out}", soft_wrap=True)
     if result.dashboard_path is not None:
         console.print(f"Charts: {result.dashboard_path}", soft_wrap=True)
