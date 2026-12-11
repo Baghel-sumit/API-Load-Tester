@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from loadtool.config import ApiFile, ConfigError
+from loadtool.curl import parse_curl
 from loadtool.engine import BlockedHostError, PreparedRun, RunRequest, prepare_run
 from loadtool.postman import ImportPreview, build_preview, env_values, render_yaml
 from loadtool.store import CollectionStore, StoreError, VersionConflict
@@ -86,6 +87,11 @@ class ImportBody(BaseModel):
     env: dict | None = None
     file: str
     selected: list[int]
+
+
+class CurlBody(BaseModel):
+    file: str
+    curl: str
 
 
 class RunBody(BaseModel):
@@ -342,6 +348,27 @@ def create_app(collections_dir: Path, results_dir: Path, k6: str, key: str, port
         file = store.write_new(body.file, render_yaml(preview, body.selected))
         variables.set_imported(preview.variables)
         return {"file": file}
+
+    # -- cURL import -------------------------------------------------------
+    @app.post("/api/import/curl")
+    def import_curl(body: CurlBody):
+        # Returns the API mapping (for the editor; nothing is written) and only the *names*
+        # of the variables holding the command's secrets: values stay in memory (reveal).
+        collection = store.load(body.file)
+        if collection.file_error:
+            raise ConfigError(collection.file_error)
+        base_url = collection.defaults.get("base_url")
+        session = variables.session_names()
+        result = parse_curl(
+            body.curl,
+            base_url=base_url if isinstance(base_url, str) else None,
+            existing_names=[a["name"] for a in collection.raw_apis
+                            if isinstance(a, dict) and isinstance(a.get("name"), str)],
+            known_values={n: v for n in session if (v := variables.value(n)) is not None},
+            taken_vars=used_by(body.file) | session)
+        variables.set_imported(result.variables)
+        return {"api": result.api, "variables": sorted(result.variables),
+                "warnings": result.warnings}
 
     # -- runs --------------------------------------------------------------
     def prepare(body: RunBody, allow_blocked_host: bool) -> tuple[ApiFile, PreparedRun]:

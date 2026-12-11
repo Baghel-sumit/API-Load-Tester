@@ -95,6 +95,38 @@ Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop butto
   key from the printed URL (it's set as a cookie on first load). Other websites you
   have open can't drive it; anyone who can run commands as you on this machine can.
 
+### Import from cURL
+
+Turns one curl command into an API in the open collection. In Chrome DevTools → Network,
+right-click the request → **Copy → Copy as cURL (bash)** (Firefox's "Copy as cURL" works
+too), then click **Import cURL**, paste, and press **Preview**. The preview shows the
+method, URL, headers, warnings and a name you can change. **Add to collection** opens it in
+the editor as a new, unsaved API; it's written to the collection file only when you press
+**Save** (with the usual checks).
+
+- **Understood:** the URL (positional or `--url`), `-X/--request`, `-H/--header`,
+  `-I/--head`, `-d/--data/--data-raw/--data-binary/--data-ascii`, `--json`, `-G/--get`
+  (data goes to the query string), `-b/--cookie` (becomes a `Cookie` header),
+  `-A/--user-agent`, `-e/--referer`, `\` line continuations and Chrome's `$'…'` quoting.
+  Without `-X`, the method is POST when there's data (and no `-G`), else GET.
+- **Secrets:** values of headers whose name contains `authorization`, `token`, `api-key` /
+  `api_key` / `apikey`, `secret` or `cookie` (any case), and of such query parameters, are
+  replaced by `${AUTH_TOKEN}`, `${AUTH_TOKEN_2}`, … The values are kept in the server's
+  memory like the other variables — never in the file. A new variable never takes a name
+  the collection already uses or this session already holds; a value the session already
+  holds under an `AUTH_TOKEN…` name reuses that name.
+- **URL:** when it starts with the collection's `base_url`, it's saved relative (`/v1/...`).
+  The suggested name comes from the path (`/v1.0/rider/orders/active-task` →
+  `rider_orders_active_task`), with `_2`, `_3` if the collection already has it.
+- **Not importable** (the preview shows why): `-F/--form`, `--data-urlencode`, `@file` data,
+  non-JSON bodies, more than one URL. `-u/--user` (basic auth) is imported without the auth,
+  with a warning.
+- **Ignored, listed as warnings:** `--compressed`, `-k`, `-L`, `-s/-S/-v/-i`,
+  `--http1.1/--http2`, options like `-m/--max-time`, `--connect-timeout`, `-o`, `-w`,
+  `--retry`, `-x/--proxy`, `-c/--cookie-jar`, `--resolve`, and unknown options.
+- Windows' **Copy as cURL (cmd)** (`^` escapes) isn't supported — use the bash variant.
+  Secrets written literally inside a JSON body aren't detected (same as Postman import).
+
 ## The API file
 
 YAML or JSON. See `examples/apis.example.yaml`.

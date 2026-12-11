@@ -281,7 +281,7 @@
     const valid = new Set(validApis().map((a) => a.raw.name));
     for (const n of [...S.ticked]) if (!valid.has(n)) S.ticked.delete(n);
     const disabled = !S.col || !!S.col.file_error;
-    for (const id of ['add-api', 'load-env', 'open-settings', 'select-all', 'select-none']) $(id).disabled = disabled;
+    for (const id of ['add-api', 'import-curl', 'load-env', 'open-settings', 'select-all', 'select-none']) $(id).disabled = disabled;
     renderApiList();
     await refreshNeeded();
   }
@@ -547,9 +547,10 @@
       el('option', { value: 'new', text: 'new' }));
   }
 
-  function apiForm(index) {
+  // preset: a new API's starting fields (e.g. from Import cURL); ignored for an existing API.
+  function apiForm(index, preset) {
     const entry = index == null ? null : S.col.apis.find((a) => a.index === index);
-    const orig = entry && isObj(entry.raw) ? entry.raw : {};
+    const orig = entry ? (isObj(entry.raw) ? entry.raw : {}) : (isObj(preset) ? preset : {});
     const origMethod = String(orig.method || 'GET').toUpperCase();
 
     const name = el('input', { type: 'text', value: orig.name ?? '', placeholder: 'e.g. create_order', spellcheck: 'false' });
@@ -601,7 +602,7 @@
 
     const isNew = index == null;
     const form = el('div', { class: 'form' },
-      el('div', { class: 'row gap' }, el('h2', { text: isNew ? 'New API' : apiName(entry) }), dirtyEl),
+      el('div', { class: 'row gap' }, el('h2', { text: isNew ? (preset ? 'New API (from cURL)' : 'New API') : apiName(entry) }), dirtyEl),
       entry && entry.error ? el('div', { class: 'warn-box' }, `This API can't be run yet: ${entry.error}`) : null,
       labeled('Name', name),
       labeled('Request', el('div', { class: 'req-line' }, method, url),
@@ -662,7 +663,8 @@
       weight.value, timeout.value, expect.value, th.p95.value, th.er.value, conn.value]);
 
     return {
-      kind: 'api', index, origName: typeof orig.name === 'string' ? orig.name : null, el: form, build, snapshot, dirtyEl,
+      // origName is the name in the file: a new API (even a preset one) has none yet
+      kind: 'api', index, origName: entry && typeof orig.name === 'string' ? orig.name : null, el: form, build, snapshot, dirtyEl,
       title: () => name.value.trim() || orig.name || 'new API',
       showError: (msg) => { error.textContent = msg; error.hidden = !msg; },
       focus: () => name.focus(),
@@ -731,6 +733,13 @@
   }
 
   function openApiEditor(index) { if (S.col && !S.col.file_error) setForm(apiForm(index)); }
+  // A new, unsaved API pre-filled from `preset`; it counts as unsaved until Save.
+  function openPresetApiEditor(preset) {
+    if (!S.col || S.col.file_error) return;
+    setForm(apiForm(null, preset));
+    S.baseline = '';  // never equals a snapshot: leaving prompts, as for typed-in edits
+    markChanged();
+  }
   function openDefaultsEditor() { if (S.col && !S.col.file_error) setForm(defaultsForm()); }
 
   function renderEditor() {
@@ -1269,6 +1278,94 @@
     else await refreshCollectionList(); // keep the open editor and its edits
   }
 
+  // ---- cURL import ------------------------------------------------------------------
+
+  // The pasted command usually carries a live token: it stays in this dialog's textarea
+  // (cleared on close), goes to the server once per Preview, and is never stored or logged.
+  // The server answers with the API mapping and variable *names* only.
+  async function curlDialog() {
+    if (!S.file || !S.col || S.col.file_error) return;
+    const file = S.file;
+    const input = el('textarea', {
+      rows: 8, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off',
+      'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other',
+      'aria-label': 'curl command', placeholder: "curl 'https://api.example.com/v1/orders' -H 'authorization: …'",
+    });
+    const preview = el('div');
+    const err = el('div', { class: 'error-box', hidden: true });
+    let data = null;     // last preview: {api, variables, warnings}
+    let nameInput = null;
+
+    const showErr = (msg) => { err.textContent = msg || ''; err.hidden = !msg; };
+    const clearPreview = () => {
+      data = null;
+      nameInput = null;
+      preview.replaceChildren();
+      m.btns.add.disabled = true;  // only called once the modal exists
+    };
+
+    const renderPreview = () => {
+      const a = data.api;
+      const headers = Object.entries(isObj(a.headers) ? a.headers : {});
+      nameInput = el('input', { type: 'text', value: a.name, spellcheck: 'false', autocomplete: 'off' });
+      preview.replaceChildren(
+        labeled('Name', nameInput),
+        labeled('Request', el('div', { class: 'mono', text: `${a.method} ${a.url}` }),
+          'body' in a ? el('div', { class: 'help', text: 'with a JSON body (shown in the editor)' }) : null),
+        headers.length
+          ? labeled('Headers', el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
+            el('tbody', {}, headers.map(([k, v]) => el('tr', {},
+              el('td', { class: 'mono', text: k }), el('td', { class: 'mono', text: String(v) })))))))
+          : null,
+        data.variables.length
+          ? el('div', { class: 'small' }, 'Secrets moved to variables (values kept in memory only, never written to the file): ',
+            data.variables.map((v, i) => [i ? ', ' : '', el('code', { text: `\${${v}}` })]))
+          : null,
+        data.warnings.length
+          ? el('div', { class: 'warn-box' }, el('ul', { class: 'small' }, data.warnings.map((w) => el('li', { text: w }))))
+          : null);
+      m.btns.add.disabled = false;
+    };
+
+    input.addEventListener('input', () => { if (data) clearPreview(); showErr(''); });
+
+    const m = modal('Import cURL', [
+      el('div', { class: 'help', text: 'Paste one curl command, e.g. Chrome DevTools → Network → right-click a request → Copy → Copy as cURL (bash). Secret header/query values become in-memory variables.' }),
+      input, err, preview,
+    ], [
+      { label: 'Cancel', value: null },
+      {
+        label: 'Preview', value: 'preview',
+        action: async () => {
+          showErr('');
+          clearPreview();
+          const sent = input.value;
+          const r = await api('POST', '/api/import/curl', { file, curl: sent }, { exact: true });
+          if (input.value !== sent) return false;  // edited meanwhile: that answer is stale
+          if (!r.ok) { showErr(errText(r)); return false; }
+          data = r.data;
+          renderPreview();
+          refreshNeeded(); // a ticked API may use a variable this import just set
+          return false;    // stay open for review
+        },
+      },
+      {
+        label: 'Add to collection', value: 'add', kind: 'primary', disabled: true,
+        action: async () => {
+          if (!data || S.file !== file) return false;
+          return guardUnsaved();
+        },
+      },
+    ], { wide: true });
+
+    const choice = await m.done;
+    input.value = '';  // holds secrets: never keep it around
+    if (choice !== 'add' || !data || S.file !== file) return;
+    showTab('edit');
+    openPresetApiEditor({ ...data.api, name: nameInput ? nameInput.value.trim() : data.api.name });
+    if (S.form) S.form.focus();
+  }
+
   // ---- wiring ---------------------------------------------------------------------------
 
   function wire() {
@@ -1286,6 +1383,7 @@
       S.form && S.form.focus();
     });
     $('import-postman').addEventListener('click', importDialog);
+    $('import-curl').addEventListener('click', curlDialog);
     $('select-all').addEventListener('click', () => setAllTicks(true));
     $('select-none').addEventListener('click', () => setAllTicks(false));
     $('open-settings').addEventListener('click', async () => {

@@ -310,6 +310,73 @@ def test_no_secret_in_any_non_reveal_response(client):
             assert secret not in text
 
 
+# ---- import from cURL --------------------------------------------------------
+
+@pytest.fixture
+def c(client):
+    return api(client)
+
+
+@pytest.fixture
+def f(c):
+    f, v = new_collection(c, "curl")
+    v = c.put(f"/api/collections/{f}/defaults", json={"version": v, "defaults": {"base_url": "https://h.test"}}).json()["version"]
+    c.post(f"/api/collections/{f}/apis", json={"version": v, "api": {"name": "orders", "method": "GET", "url": "/v1/orders"}})
+    return f
+
+
+@pytest.fixture
+def f_using_auth_token(c):
+    f, _ = new_collection(c, "uses-token", {"name": "a", "method": "GET", "url": "https://h.test/a",
+                                            "headers": {"Authorization": "${AUTH_TOKEN}"}})
+    return f
+
+
+def test_curl_import_returns_mapping_without_secrets(c, f):   # f: collection with base_url https://h.test and API "orders"
+    r = c.post("/api/import/curl", json={"file": f, "curl": "curl https://h.test/v1/orders -H 'Authorization: S3CRET'"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["api"]["name"] == "orders_2" and body["api"]["url"] == "/v1/orders"
+    assert "S3CRET" not in r.text and body["variables"] == ["AUTH_TOKEN"]
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).json() == {"value": "S3CRET"}
+
+
+def test_curl_import_does_not_overwrite_used_variable(c, f_using_auth_token):  # collection API already uses ${AUTH_TOKEN}
+    c.put("/api/variables", json={"values": {"AUTH_TOKEN": "OLD"}})
+    body = c.post("/api/import/curl", json={"file": f_using_auth_token, "curl": "curl https://h.test/x -H 'Authorization: NEW'"}).json()
+    assert body["api"]["headers"]["Authorization"] == "${AUTH_TOKEN_2}"
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).json() == {"value": "OLD"}
+
+
+@pytest.mark.parametrize("cmd", ["", "wget x", "curl 'unbalanced", "curl -d a=1 https://h.test"])
+def test_curl_import_bad_input_is_422(c, f, cmd):
+    r = c.post("/api/import/curl", json={"file": f, "curl": cmd})
+    assert r.status_code == 422 and r.json()["error"]
+
+
+def test_curl_import_then_save_round_trip(c, f):
+    api = c.post("/api/import/curl", json={"file": f, "curl": "curl -X POST https://h.test/v1/pay --json '{\"amt\": 1}'"}).json()["api"]
+    v = c.get(f"/api/collections/{f}").json()["version"]
+    assert c.post(f"/api/collections/{f}/apis", json={"version": v, "api": api}).status_code == 200
+
+
+def test_curl_import_reuses_session_name_for_same_value(c, f):
+    c.put("/api/variables", json={"values": {"AUTH_TOKEN_5": "same", "OTHER": "other"}})
+    body = c.post("/api/import/curl", json={"file": f, "curl": "curl https://h.test/a -H 'X-Api-Key: same' -H 'Token: other'"}).json()
+    h = body["api"]["headers"]
+    assert h["X-Api-Key"] == "${AUTH_TOKEN_5}" and h["Token"] == "${AUTH_TOKEN}"
+    assert body["variables"] == ["AUTH_TOKEN", "AUTH_TOKEN_5"] and "same" not in json.dumps(body)
+
+
+def test_curl_import_needs_a_readable_collection(c, tmp_path):
+    r = c.post("/api/import/curl", json={"file": "nope.yaml", "curl": "curl https://h.test/a"})
+    assert r.status_code == 422 and "not found" in r.json()["error"]
+    (tmp_path / "c" / "broken.yaml").write_text("apis: [\n")
+    r = c.post("/api/import/curl", json={"file": "broken.yaml", "curl": "curl https://h.test/a -H 'Cookie: s=1'"})
+    assert r.status_code == 422 and "s=1" not in r.text
+    assert c.post("/api/variables/reveal", json={"name": "AUTH_TOKEN"}).status_code == 404
+
+
 # ---- Variables unit ----------------------------------------------------------
 
 def test_variables_precedence_and_env_for():
