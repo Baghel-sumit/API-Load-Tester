@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from loadtool.config import METHODS, ConfigError
 from loadtool.postman import SECRET_NAME, SecretMapper, hide_query_secrets
+from loadtool.templates import PLACEHOLDER_RE, PLACEHOLDERS
 
 
 class CurlError(ConfigError):
@@ -41,6 +42,10 @@ _SHORT_WITH_VALUE = {o for o in _VALUE_OPTS | _IGNORED_VALUE_OPTS if len(o) == 2
 _FLAG_GROUP = re.compile(r"^-[skLSviI]{2,}$")
 _ANSI_ESC = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
 _VERSION_SEG = re.compile(r"^v\d+(\.\d+)*$", re.I)
+_SHELL_VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SHELL_OPERATORS = {"|", ">", ">>", "<", ";", "&&", "||", "&"}
+_CURLY_QUOTES = re.compile("[\u2018\u2019\u201c\u201d]")
+_POSTMAN_VAR = re.compile(r"\{\{[^{}]*\}\}")
 
 
 def _decode_ansi(raw: str) -> str:
@@ -52,45 +57,63 @@ def _decode_ansi(raw: str) -> str:
     return _ANSI_ESC.sub(esc, raw)
 
 
-def _split(text: str) -> list[str]:
-    """Shell-like word splitting: plain words, '...', "..." and ANSI-C $'...' (outside quotes only)."""
+def _dollar(text: str, i: int) -> tuple[str, int]:
+    """Text for the unescaped ``$`` at ``text[i]``: ``$NAME`` becomes ``${NAME}`` (a loadtool
+    variable, like the shell would expand it); anything else (``${…}``, a lone ``$``) is kept."""
+    m = _SHELL_VAR.match(text, i + 1)
+    if m:
+        return "${" + m.group(0) + "}", m.end()
+    return "$", i + 1
+
+
+def _split(text: str) -> tuple[list[str], str | None]:
+    """Shell-like word splitting: plain words, '...', "..." and ANSI-C $'...' (outside quotes only).
+
+    Stops at the first unquoted shell operator word (``|``, ``>``, ``&&``, …) and returns it
+    with the words before it (``None`` when there is none).
+    """
     words: list[str] = []
     cur: list[str] = []
     in_word = False
+    plain = True   # the current word has no quoting or escapes
     i, n = 0, len(text)
 
     def unbalanced() -> CurlError:
         return CurlError("could not parse the command: no closing quotation")
 
+    def end_word() -> str | None:
+        nonlocal cur, in_word, plain
+        word, was_plain = "".join(cur), plain
+        cur, in_word, plain = [], False, True
+        if was_plain and word in _SHELL_OPERATORS:
+            return word
+        words.append(word)
+        return None
+
     while i < n:
         c = text[i]
         if c.isspace():
-            if in_word:
-                words.append("".join(cur))
-                cur, in_word = [], False
+            if in_word and (op := end_word()):
+                return words, op
             i += 1
         elif c == "\\":
             if i + 1 >= n:
                 raise CurlError("could not parse the command: trailing backslash")
-            if text[i + 1] == "\n":
-                if in_word:
-                    words.append("".join(cur))
-                    cur, in_word = [], False
-            elif text[i + 1] == "\r" and text[i + 2:i + 3] == "\n":
-                i += 1
-                if in_word:
-                    words.append("".join(cur))
-                    cur, in_word = [], False
+            if text[i + 1] == "\n" or (text[i + 1] == "\r" and text[i + 2:i + 3] == "\n"):
+                if text[i + 1] == "\r":
+                    i += 1
+                if in_word and (op := end_word()):
+                    return words, op
             else:
                 cur.append(text[i + 1])
-                in_word = True
+                in_word, plain = True, False
             i += 2
         elif c == "'":
             j = text.find("'", i + 1)
             if j < 0:
                 raise unbalanced()
             cur.append(text[i + 1:j])
-            in_word, i = True, j + 1
+            in_word, plain, i = True, False, j + 1
         elif c == "$" and text[i + 1:i + 2] == "'":
             j = i + 2
             while j < n and text[j] != "'":
@@ -98,7 +121,7 @@ def _split(text: str) -> list[str]:
             if j >= n:
                 raise unbalanced()
             cur.append(_decode_ansi(text[i + 2:j]))
-            in_word, i = True, j + 1
+            in_word, plain, i = True, False, j + 1
         elif c == '"':
             j, buf = i + 1, []
             while j < n and text[j] != '"':
@@ -106,37 +129,58 @@ def _split(text: str) -> list[str]:
                     if text[j + 1] != "\n":
                         buf.append(text[j + 1])
                     j += 2
+                elif text[j] == "$":
+                    part, j = _dollar(text, j)
+                    buf.append(part)
                 else:
                     buf.append(text[j])
                     j += 1
             if j >= n:
                 raise unbalanced()
             cur.append("".join(buf))
-            in_word, i = True, j + 1
+            in_word, plain, i = True, False, j + 1
+        elif c == "$":
+            part, i = _dollar(text, i)
+            cur.append(part)
+            in_word = True
         else:
             cur.append(c)
             in_word = True
             i += 1
-    if in_word:
-        words.append("".join(cur))
-    return words
+    if in_word and (op := end_word()):
+        return words, op
+    return words, None
 
 
-def _tokenize(text: str) -> list[str]:
+def _tokenize(text: str) -> tuple[list[str], str | None]:
     if not isinstance(text, str):
         raise CurlError("paste a command that starts with curl")
+    if _CURLY_QUOTES.search(text):
+        raise CurlError("the command has curly quotes (’ “) — copy it from a code block or plain text")
     text = text.strip()
     if text.startswith("$ "):
         text = text[2:].lstrip()
-    tokens = _split(text)
+    tokens, operator = _split(text)
     if not tokens or tokens[0] != "curl":
         raise CurlError("paste a command that starts with curl")
-    return tokens[1:]
+    return tokens[1:], operator
+
+
+def _postman_vars(text: str, mapper: SecretMapper, field_name: str, warnings: list[str]) -> str:
+    """Postman ``{{name}}`` (e.g. from Postman's code view) -> ``${NAME}``, as Postman import does;
+    loadtool's own placeholders (``{{uuid}}``, ``{{random_int:1:5}}``, …) are kept."""
+    def repl(m: re.Match) -> str:
+        own = PLACEHOLDER_RE.fullmatch(m.group(0))
+        if own and own.group(1) in PLACEHOLDERS:
+            return m.group(0)
+        return mapper.sub(m.group(0), field_name, warnings)
+    return _POSTMAN_VAR.sub(repl, text)
 
 
 def _name_from_url(url: str, existing: set[str]) -> str:
     path = urlsplit(url).path
-    segs = [s for s in path.split("/") if s and not _VERSION_SEG.match(s) and not s.isdigit()]
+    segs = [s for s in path.split("/") if s and not _VERSION_SEG.match(s) and not s.isdigit()
+            and "${" not in s and "{{" not in s]
     name = re.sub(r"[^a-z0-9]+", "_", "_".join(segs[-3:]).lower()).strip("_") or "request"
     cand, n = name, 1
     while cand in existing:
@@ -149,12 +193,15 @@ def parse_curl(text: str, base_url: str | None = None,
                existing_names: Iterable[str] = (),
                known_values: Mapping[str, str] | None = None,
                taken_vars: Iterable[str] = ()) -> CurlImport:
-    tokens = _tokenize(text)
+    tokens, operator = _tokenize(text)
     warnings: list[str] = []
 
     def warn(msg: str) -> None:
         if msg not in warnings:
             warnings.append(msg)
+
+    if operator:
+        warn(f"text after '{operator}' ignored")
 
     urls: list[str] = []
     method: str | None = None
@@ -231,8 +278,16 @@ def parse_curl(text: str, base_url: str | None = None,
         raise CurlError("no URL found in the command")
     if len(urls) > 1:
         raise CurlError("more than one URL — import one request at a time")
-    url = urls[0]
-    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+
+    mapper = SecretMapper(dict(known_values or {}), taken_vars)
+    sub_warnings: list[str] = []
+    url = _postman_vars(urls[0], mapper, "url", sub_warnings)
+    headers = [(name, _postman_vars(val, mapper, f"header {name}", sub_warnings))
+               for name, val in headers]
+    data = [(opt, _postman_vars(val, mapper, "body", sub_warnings)) for opt, val in data]
+    for w in sub_warnings:
+        warn(w)
+    if not re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://|\$\{)", url):
         url = "https://" + url
         warn("url: no scheme, prefixed https://")
     try:
@@ -279,8 +334,10 @@ def parse_curl(text: str, base_url: str | None = None,
                 raise CurlError("the body is not JSON — form and text bodies aren't supported") from None
         elif joined.strip() and verb in ("GET", "HEAD"):
             warn(f"body ignored for {verb}")
+    if body is not None and "content-type" not in merged:
+        merged["content-type"] = ("Content-Type", "application/json")
+        warn("Content-Type: application/json added")
 
-    mapper = SecretMapper(dict(known_values or {}), taken_vars)
     used: dict[str, str] = {}
     orig_secret = mapper.secret
 

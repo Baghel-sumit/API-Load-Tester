@@ -95,7 +95,7 @@ def test_dollar_quote_inside_single_quotes_is_literal():
 
 def test_dollar_in_double_quotes_and_ansi_still_decoded():
     r = parse_curl('curl -H "a: x$y" -H $\'b: l1\\x41\\u00e9\\\'q\' https://h.test/a')
-    assert r.api["headers"] == {"a": "x$y", "b": "l1Aé'q"}
+    assert r.api["headers"] == {"a": "x${y}", "b": "l1Aé'q"}
 
 
 def test_invalid_url_and_non_string():
@@ -123,3 +123,63 @@ def test_attached_form_rejected_and_warnings_never_echo_values():
 def test_head_in_flag_group():
     assert parse_curl("curl -sI https://h.test/").api["method"] == "HEAD"
     assert parse_curl("curl -LI https://h.test/").api["method"] == "HEAD"
+
+
+def test_shell_variables_become_loadtool_variables(tmp_path):
+    r = parse_curl('curl -H "Authorization: $RIDER_TOKEN" "https://$HOST/v1/x" -H "X-Api-Key: ${API_KEY}" -H Token:$T')
+    h = r.api["headers"]
+    assert h == {"Authorization": "${RIDER_TOKEN}", "X-Api-Key": "${API_KEY}", "Token": "${T}"}
+    assert r.api["url"] == "https://${HOST}/v1/x" and r.variables == {}
+    validate_api_entry(r.api, {}, tmp_path)
+    base = parse_curl('curl "$BASE_URL/v1/orders"')
+    assert base.api["url"] == "${BASE_URL}/v1/orders" and base.api["name"] == "orders" and base.warnings == []
+
+
+def test_dollar_stays_literal_when_quoted_escaped_or_alone():
+    r = parse_curl("curl -H 'Authorization: $X' -H \"a: \\$Y\" -H \"b: $ 1$\" -H $'c: $Z' https://h.test/a")
+    assert r.api["headers"] == {"Authorization": "${AUTH_TOKEN}", "a": "$Y", "b": "$ 1$", "c": "$Z"}
+    assert r.variables == {"AUTH_TOKEN": "$X"}
+
+
+def test_postman_style_variables_mapped():
+    r = parse_curl("curl '{{baseUrl}}/v1/x?id={{uuid}}' -H 'Authorization: Bearer {{token}}' "
+                   "-H 'X-Req: {{ random_int:1:5 }}' "
+                   "--data-raw '{\"t\": \"{{timestamp_ms}}\", \"s\": \"{{timestamp_s}}\", \"u\": \"{{user id}}\"}'")
+    assert r.api["url"] == "${BASEURL}/v1/x?id={{uuid}}" and r.api["name"] == "x"
+    assert r.api["headers"]["Authorization"] == "Bearer ${TOKEN}"
+    assert r.api["headers"]["X-Req"] == "{{ random_int:1:5 }}"
+    assert r.api["body"] == {"t": "{{timestamp_ms}}", "s": "{{timestamp_s}}", "u": "${USER_ID}"}
+    assert r.variables == {} and not any("scheme" in w for w in r.warnings)
+
+
+@pytest.mark.parametrize("cmd", ["curl \u2018https://h.test/a\u2019", "curl https://h.test/a -H \u201ca: b\u201d",
+                                 "curl https://h.test/a -d '{\"a\": \"don\u2019t\"}'"])
+def test_curly_quotes_rejected(cmd):
+    with pytest.raises(CurlError) as e:
+        parse_curl(cmd)
+    assert str(e.value) == "the command has curly quotes (\u2019 \u201c) \u2014 copy it from a code block or plain text"
+
+
+@pytest.mark.parametrize("op", ["|", ">", ">>", "<", ";", "&&", "||", "&"])
+def test_shell_operator_ends_command(op):
+    r = parse_curl(f"curl https://h.test/a -H 'a: b' {op} jq . https://other.test")
+    assert r.api["url"] == "https://h.test/a" and r.api["headers"] == {"a": "b"}
+    assert f"text after '{op}' ignored" in r.warnings
+
+
+def test_quoted_or_escaped_operator_is_text():
+    r = parse_curl("curl https://h.test/a -H 'x: |' -H \"y: &&\" -H z:\\;")
+    assert r.api["headers"] == {"x": "|", "y": "&&", "z": ";"} and r.warnings == []
+    with pytest.raises(CurlError, match="more than one URL"):
+        parse_curl("curl https://h.test/a '|' jq")
+
+
+def test_json_body_without_content_type_gets_one():
+    r = parse_curl("curl https://h.test/a -d '{\"a\": 1}'")
+    assert r.api["headers"] == {"Content-Type": "application/json"}
+    assert "Content-Type: application/json added" in r.warnings
+    kept = parse_curl("curl https://h.test/a -H 'content-type: application/vnd.x+json' -d '{}'")
+    assert kept.api["headers"] == {"content-type": "application/vnd.x+json"}
+    assert "Content-Type: application/json added" not in kept.warnings
+    assert parse_curl("curl https://h.test/a --json '{}'").warnings == []
+    assert "headers" not in parse_curl("curl -G https://h.test/a -d '{}'").api
