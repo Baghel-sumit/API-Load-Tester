@@ -44,7 +44,7 @@ _ANSI_ESC = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
 _VERSION_SEG = re.compile(r"^v\d+(\.\d+)*$", re.I)
 _SHELL_VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SHELL_OPERATORS = {"|", ">", ">>", "<", ";", "&&", "||", "&"}
-_CURLY_QUOTES = re.compile("[\u2018\u2019\u201c\u201d]")
+_CURLY_QUOTES = "\u2018\u2019\u201c\u201d"
 _POSTMAN_VAR = re.compile(r"\{\{[^{}]*\}\}")
 
 
@@ -143,6 +143,9 @@ def _split(text: str) -> tuple[list[str], str | None]:
             part, i = _dollar(text, i)
             cur.append(part)
             in_word = True
+        elif c in _CURLY_QUOTES:
+            # acting as a quote (outside straight quotes); inside '…' / "…" it's just text
+            raise CurlError("the command has curly quotes (’ “) — copy it from a code block or plain text")
         else:
             cur.append(c)
             in_word = True
@@ -155,8 +158,6 @@ def _split(text: str) -> tuple[list[str], str | None]:
 def _tokenize(text: str) -> tuple[list[str], str | None]:
     if not isinstance(text, str):
         raise CurlError("paste a command that starts with curl")
-    if _CURLY_QUOTES.search(text):
-        raise CurlError("the command has curly quotes (’ “) — copy it from a code block or plain text")
     text = text.strip()
     if text.startswith("$ "):
         text = text[2:].lstrip()

@@ -128,8 +128,9 @@ it's written to the collection file only when you press **Save** (with the usual
   The suggested name comes from the path (`/v1.0/rider/orders/active-task` →
   `rider_orders_active_task`), with `_2`, `_3` if the collection already has it.
 - **Not importable** (the preview shows why): `-F/--form`, `--data-urlencode`, `@file` data,
-  non-JSON bodies, more than one URL, and commands with curly quotes (`’ “`, from a chat or
-  document — copy from a code block or plain text instead). `-u/--user` (basic auth) is
+  non-JSON bodies, more than one URL, and commands that use curly quotes (`’ “`, from a chat
+  or document) as quotes — copy from a code block or plain text instead. Curly quotes inside
+  straight quotes (`-d '{"note": "don’t"}'`) are just text. `-u/--user` (basic auth) is
   imported without the auth, with a warning.
 - **Shell operators:** an unquoted `|`, `>`, `>>`, `<`, `;`, `&&`, `||` or `&` written as a
   separate word ends the command; the rest (e.g. `| jq .`) is ignored with a warning.

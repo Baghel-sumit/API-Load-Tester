@@ -153,7 +153,7 @@ def test_postman_style_variables_mapped():
 
 
 @pytest.mark.parametrize("cmd", ["curl \u2018https://h.test/a\u2019", "curl https://h.test/a -H \u201ca: b\u201d",
-                                 "curl https://h.test/a -d '{\"a\": \"don\u2019t\"}'"])
+                                 "curl https://h.test/a -d '{}' -H x:\u2019y"])
 def test_curly_quotes_rejected(cmd):
     with pytest.raises(CurlError) as e:
         parse_curl(cmd)
@@ -183,3 +183,10 @@ def test_json_body_without_content_type_gets_one():
     assert "Content-Type: application/json added" not in kept.warnings
     assert parse_curl("curl https://h.test/a --json '{}'").warnings == []
     assert "headers" not in parse_curl("curl -G https://h.test/a -d '{}'").api
+
+
+def test_curly_quotes_inside_straight_quotes_are_text():
+    r = parse_curl("curl https://h.test/a -d '{\"note\": \"don\u2019t\"}' "
+                   "-H \"X-A: \u201chi\u201d\" -H $'X-B: it\u2018s'")
+    assert r.api["body"] == {"note": "don\u2019t"}
+    assert r.api["headers"]["X-A"] == "\u201chi\u201d" and r.api["headers"]["X-B"] == "it\u2018s"
