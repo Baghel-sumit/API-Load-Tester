@@ -57,3 +57,114 @@ def test_rejects_v1():
 @pytest.mark.parametrize("raw,expected", [("baseUrl", "BASEURL"), ("auth-token", "AUTH_TOKEN"), ("1x", "_1X")])
 def test_var_name(raw, expected):
     assert var_name(raw) == expected
+
+
+# ---- inline-collection tests -------------------------------------------------
+
+V21 = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+
+
+def col(items, **extra):
+    return {"info": {"name": "T", "schema": V21}, "item": items, **extra}
+
+
+def r(name, url="https://x.io/p", method="GET", **req):
+    return {"name": name, "request": {"method": method, "url": url, **req}}
+
+
+def bearer(tok):
+    return {"type": "bearer", "bearer": [{"key": "token", "value": tok}]}
+
+
+def by_name(p):
+    return {i.name: i for i in p.items}
+
+
+def loads_clean(p, tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text(render_yaml(p, [i.id for i in p.items]))
+    c = load_collection(f)
+    assert c.file_error is None and all(e is None for e in c.api_errors)
+    return c
+
+
+def test_dedupe_is_collision_safe(tmp_path):
+    p = build_preview(col([r("a"), r("a"), r("a 2")]))
+    names = [i.name for i in p.items]
+    assert len(set(names)) == 3 and names[:2] == ["a", "a_2"]
+    loads_clean(p, tmp_path)
+
+
+def test_script_count_counts_events():
+    ev = [{"listen": "prerequest", "script": {"exec": ["a()"]}},
+          {"listen": "test", "script": {"exec": ["b()"]}},
+          {"listen": "test", "script": {"exec": [""]}}]
+    item = r("x")
+    item["event"] = ev
+    assert build_preview(col([item])).script_count == 2
+
+
+def test_literal_query_secret_hidden(tmp_path):
+    p = build_preview(col([r("q", "https://x.io/q?api_key=SECRET123&page=2")]))
+    text = render_yaml(p, [0])
+    assert "SECRET123" not in text and "SECRET123" not in json.dumps(p.to_json())
+    assert p.items[0].api["url"] == "https://x.io/q?api_key=${AUTH_TOKEN}&page=2"
+    assert p.variables["AUTH_TOKEN"] == "SECRET123"
+    assert "page=2" in text
+
+
+def test_apikey_header_and_query():
+    hdr = {"type": "apikey", "apikey": [{"key": "key", "value": "X-Key"}, {"key": "value", "value": "k1"}]}
+    qry = {"type": "apikey", "apikey": [{"key": "key", "value": "k"}, {"key": "value", "value": "k2"},
+                                        {"key": "in", "value": "query"}]}
+    p = build_preview(col([r("h", auth=hdr), r("q", "https://x.io/p?z=1", auth=qry)]))
+    by = by_name(p)
+    assert by["h"].api["headers"] == {"X-Key": "${AUTH_TOKEN}"}
+    assert by["q"].api["url"] == "https://x.io/p?z=1&k=${AUTH_TOKEN_2}"
+    assert p.variables == {"AUTH_TOKEN": "k1", "AUTH_TOKEN_2": "k2"}
+
+
+def test_folder_auth_inheritance_and_noauth():
+    items = [{"name": "F", "auth": bearer("{{ft}}"), "item": [
+        r("in"), r("off", auth={"type": "noauth"}), r("own", auth=bearer("{{rt}}"))]}]
+    by = by_name(build_preview(col(items, auth=bearer("{{ct}}"))))
+    assert by["f_in"].api["headers"] == {"Authorization": "Bearer ${FT}"}
+    assert "headers" not in by["f_off"].api
+    assert by["f_own"].api["headers"] == {"Authorization": "Bearer ${RT}"}
+
+
+def test_secret_variable_naming_and_reuse():
+    p = build_preview(col([r("a", auth=bearer("one")), r("b", auth=bearer("two")),
+                           r("c", auth=bearer("one"))]))
+    by = by_name(p)
+    assert by["a"].api["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN}"
+    assert by["b"].api["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN_2}"
+    assert by["c"].api["headers"]["Authorization"] == "Bearer ${AUTH_TOKEN}"
+    assert p.variables == {"AUTH_TOKEN": "one", "AUTH_TOKEN_2": "two"}
+
+
+def test_secret_named_header_literal_value():
+    p = build_preview(col([r("a", header=[{"key": "X-Api-Key", "value": "s3cret"},
+                                          {"key": "X-Off", "value": "v", "disabled": True},
+                                          {"key": "Accept", "value": "*/*"}])]))
+    h = p.items[0].api["headers"]
+    assert h == {"X-Api-Key": "${AUTH_TOKEN}", "Accept": "*/*"}
+    assert p.variables["AUTH_TOKEN"] == "s3cret"
+
+
+def test_unknown_dynamic_and_no_scheme_warnings():
+    p = build_preview(col([r("a", "x.io/{{$randomEmail}}")]))
+    i = p.items[0]
+    assert "url: {{$randomEmail}} replaced with {{uuid}}" in i.warnings
+    assert any("https://" in w for w in i.warnings) and i.url == "https://x.io/{{uuid}}"
+
+
+def test_base_url_not_factored_without_shared_prefix():
+    p = build_preview(col([r("a", "{{one}}/x"), r("b", "{{two}}/y")]))
+    assert p.base_url is None and p.items[0].url == "${ONE}/x"
+
+
+def test_v200_schema_accepted():
+    c = col([r("a")])
+    c["info"]["schema"] = "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+    assert build_preview(c).items[0].name == "a"

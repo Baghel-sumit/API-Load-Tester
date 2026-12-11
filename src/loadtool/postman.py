@@ -107,7 +107,8 @@ def _auth_params(auth: dict) -> dict[str, str]:
             for p in block or [] if isinstance(p, dict)}
 
 
-def _has_script(events) -> bool:
+def _count_scripts(events) -> int:
+    n = 0
     for e in events or []:
         if not isinstance(e, dict) or e.get("listen") not in ("prerequest", "test"):
             continue
@@ -115,8 +116,23 @@ def _has_script(events) -> bool:
         if isinstance(exec_, str):
             exec_ = [exec_]
         if any(str(line).strip() for line in exec_ or []):
-            return True
-    return False
+            n += 1
+    return n
+
+
+def _hide_query_secrets(url: str, mapper: "_Mapper") -> str:
+    """Replace literal values of secret-named query params with ${AUTH_TOKEN…}."""
+    base, sep, query = url.partition("?")
+    if not sep:
+        return url
+    query, hsep, frag = query.partition("#")
+    parts = []
+    for param in query.split("&"):
+        key, eq, value = param.partition("=")
+        if eq and value and _SECRET_HEADER.search(key) and "{{" not in value and "${" not in value:
+            param = f"{key}={mapper.secret(value)}"
+        parts.append(param)
+    return base + "?" + "&".join(parts) + hsep + frag
 
 
 def _slug_name(parts: list[str]) -> str:
@@ -138,7 +154,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
 
     mapper = _Mapper(variables)
     items: list[ImportItem] = []
-    used: dict[str, int] = {}
+    used: set[str] = set()
     scripts = [0]
 
     def walk(nodes, folders: list[str], inherited_auth):
@@ -147,17 +163,21 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
                 continue
             auth = node.get("auth", inherited_auth) if "auth" in node else inherited_auth
             if "item" in node:
-                scripts[0] += _has_script(node.get("event"))
+                scripts[0] += _count_scripts(node.get("event"))
                 walk(node["item"], folders + [str(node.get("name", ""))], auth)
             else:
-                scripts[0] += _has_script(node.get("event"))
+                scripts[0] += _count_scripts(node.get("event"))
                 request = node.get("request")
                 items.append(_map_item(node, request if isinstance(request, dict) else {},
                                        folders, auth))
 
     def unique(base: str) -> str:
-        used[base] = used.get(base, 0) + 1
-        return base if used[base] == 1 else f"{base}_{used[base]}"
+        cand, n = base, 1
+        while cand in used:
+            n += 1
+            cand = f"{base}_{n}"
+        used.add(cand)
+        return cand
 
     def _map_item(node: dict, request: dict, folders: list[str], inherited) -> ImportItem:
         title = str(node.get("name", ""))
@@ -174,7 +194,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
         if not url_raw or not isinstance(url_raw, str):
             skip = "no URL"
         else:
-            url = mapper.sub(url_raw.strip(), "url", warnings)
+            url = mapper.sub(_hide_query_secrets(url_raw.strip(), mapper), "url", warnings)
             if not re.match(r"(https?://|\$\{|/)", url):
                 url = "https://" + url
                 warnings.append("url: no scheme, prefixed https://")
@@ -231,7 +251,7 @@ def build_preview(collection_json: dict, env_json: dict | None = None) -> Import
         return ImportItem(id=len(items), source_name=" / ".join(folders + [title]), name=name,
                           method=method, url=url, api=api, warnings=warnings, skipped=bool(skip))
 
-    scripts[0] += _has_script(collection_json.get("event"))
+    scripts[0] += _count_scripts(collection_json.get("event"))
     walk(collection_json.get("item"), [], collection_json.get("auth"))
 
     live = [i for i in items if not i.skipped]
