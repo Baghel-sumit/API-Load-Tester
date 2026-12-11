@@ -1,9 +1,12 @@
+import os
+import socket
+import threading
 import time
 
 import pytest
 
 import loadtool.runner as runner
-from loadtool.runner import K6Unavailable, check_k6, run_k6
+from loadtool.runner import K6Unavailable, check_k6, free_port, run_k6
 
 
 @pytest.fixture
@@ -114,3 +117,38 @@ def test_terminating_loadtool_stops_k6(fake_k6, script, tmp_path, monkeypatch, s
     out, _ = p.communicate(timeout=15)
     assert signal_file.read_text().strip() == "SIGINT"   # k6 was told to stop
     assert "interrupted" in out
+
+
+def test_run_k6_extra_env_and_dashboard_port(fake_k6, script, tmp_path, monkeypatch):
+    args_file = tmp_path / "args.txt"
+    monkeypatch.setenv("FAKE_ARGS_FILE", str(args_file))
+    monkeypatch.delenv("LT_TEST_TOKEN", raising=False)
+    run_k6(script, tmp_path, exe=fake_k6, extra_env={"LT_TEST_TOKEN": "s3cret"}, dashboard_port=5665)
+    rec = args_file.read_text()
+    assert "token=s3cret" in rec and "port=5665" in rec and "host=127.0.0.1" in rec
+    assert "LT_TEST_TOKEN" not in os.environ
+
+
+def test_run_k6_stop_event(fake_k6, script, tmp_path, monkeypatch):
+    sig, ready = tmp_path / "sig", tmp_path / "ready"
+    monkeypatch.setenv("FAKE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_SIGNAL_FILE", str(sig))
+    monkeypatch.setenv("FAKE_READY_FILE", str(ready))
+    stop = threading.Event()
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=run_k6(script, tmp_path, exe=fake_k6, stop_event=stop)))
+    t.start()
+    for _ in range(100):
+        if ready.exists():
+            break
+        time.sleep(0.05)
+    stop.set()
+    t.join(10)
+    assert not t.is_alive() and box["r"].interrupted
+    assert sig.read_text().strip() == "SIGINT"
+
+
+def test_free_port_is_bindable():
+    p = free_port()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", p))

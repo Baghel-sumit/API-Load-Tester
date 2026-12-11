@@ -4,8 +4,10 @@ from __future__ import annotations
 import os
 import re
 import signal
+import socket
 import subprocess
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,7 +55,27 @@ def _wait(proc: subprocess.Popen, timeout: float | None = None) -> int:
     return proc.wait(timeout=timeout)
 
 
-def run_k6(script_path: Path, out_dir: Path, exe: str = "k6") -> K6Result:
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_or_stop(proc: subprocess.Popen, stop_event: threading.Event) -> int:
+    """Wait for proc, polling stop_event; raise KeyboardInterrupt once it is set."""
+    while True:
+        if stop_event.is_set():
+            raise KeyboardInterrupt
+        try:
+            return _wait(proc, 0.2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run_k6(script_path: Path, out_dir: Path, exe: str = "k6",
+           extra_env: Mapping[str, str] | None = None,
+           dashboard_port: int = -1,
+           stop_event: threading.Event | None = None) -> K6Result:
     out_dir = Path(out_dir)
     raw = out_dir / "raw.json.gz"
     summary = out_dir / "summary.json"
@@ -61,9 +83,13 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6") -> K6Result:
     env = {
         **os.environ,
         "K6_WEB_DASHBOARD": "true",
-        "K6_WEB_DASHBOARD_PORT": "-1",  # export only; don't open a local web server
+        # -1: export only, don't open a local web server
+        "K6_WEB_DASHBOARD_PORT": str(dashboard_port),
         "K6_WEB_DASHBOARD_EXPORT": str(dashboard),
     }
+    if dashboard_port != -1:
+        env["K6_WEB_DASHBOARD_HOST"] = "127.0.0.1"
+    env.update(extra_env or {})
     cmd = [exe, "run", "--summary-export", str(summary), "--out", f"json={raw}", str(script_path)]
     # Own session: a terminal Ctrl-C reaches only us, and we forward exactly one
     # SIGINT so k6 stops gracefully and flushes its outputs (a second SIGINT
@@ -79,7 +105,7 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6") -> K6Result:
     code = -1
     try:
         try:
-            code = _wait(proc)
+            code = _wait(proc) if stop_event is None else _wait_or_stop(proc, stop_event)
         except KeyboardInterrupt:
             interrupted = True
             proc.send_signal(signal.SIGINT)
@@ -87,7 +113,7 @@ def run_k6(script_path: Path, out_dir: Path, exe: str = "k6") -> K6Result:
                 code = _wait(proc, GRACEFUL_STOP_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                code = _wait(proc)
+                code = _wait(proc) if stop_event is None else _wait_or_stop(proc, stop_event)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

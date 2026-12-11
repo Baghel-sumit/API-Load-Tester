@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -n "$FAKE_ARGS_FILE" ]; then
-  echo "summary=$summary raw=$raw dash=$K6_WEB_DASHBOARD port=$K6_WEB_DASHBOARD_PORT export=$K6_WEB_DASHBOARD_EXPORT" > "$FAKE_ARGS_FILE"
+  echo "summary=$summary raw=$raw dash=$K6_WEB_DASHBOARD port=$K6_WEB_DASHBOARD_PORT export=$K6_WEB_DASHBOARD_EXPORT host=$K6_WEB_DASHBOARD_HOST token=$LT_TEST_TOKEN" > "$FAKE_ARGS_FILE"
 fi
 if [ -n "$FAKE_SLEEP" ]; then
   trap 'echo SIGINT > "$FAKE_SIGNAL_FILE"; kill $! 2>/dev/null' INT
