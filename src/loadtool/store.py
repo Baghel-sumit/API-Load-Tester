@@ -1,0 +1,198 @@
+"""On-disk collection store: the only code that reads/writes collection files."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import YAMLError
+
+from loadtool.config import load_collection, validate_api_entry, validate_defaults
+
+_SUFFIXES = (".yaml", ".yml", ".json")
+
+
+class StoreError(Exception):
+    """User-facing store problem."""
+
+
+class VersionConflict(StoreError):
+    pass
+
+
+def _yaml() -> YAML:
+    y = YAML()
+    y.preserve_quotes = True
+    return y
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9_-]", "-", name.strip().lower()).strip("-")
+
+
+def _sync(target: dict, new: dict) -> None:
+    """Update a mapping in place so untouched keys keep their comments/order."""
+    for key in [k for k in target if k not in new]:
+        del target[key]
+    for key, value in new.items():
+        if key not in target or target[key] != value:
+            target[key] = value
+
+
+class CollectionStore:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    # -- paths -----------------------------------------------------------
+    def _path(self, file: str) -> Path:
+        if (not isinstance(file, str) or not file or "/" in file or "\\" in file
+                or ".." in file or file.startswith(".") or "\0" in file
+                or not file.lower().endswith(_SUFFIXES)):
+            raise StoreError("invalid collection file name")
+        return self.root / file
+
+    def _existing(self, file: str) -> Path:
+        path = self._path(file)
+        if not path.is_file():
+            raise StoreError(f"collection '{file}' not found")
+        return path
+
+    @staticmethod
+    def _version(path: Path) -> str:
+        return str(path.stat().st_mtime_ns)
+
+    def _check(self, path: Path, version: str, force: bool) -> None:
+        if not force and version != self._version(path):
+            raise VersionConflict("collection changed on disk")
+
+    # -- reading ---------------------------------------------------------
+    def list(self) -> list[dict]:
+        out = [{"file": p.name, "name": p.stem} for p in self.root.iterdir()
+               if p.is_file() and not p.name.startswith(".")
+               and p.suffix.lower() in _SUFFIXES]
+        return sorted(out, key=lambda d: (d["name"], d["file"]))
+
+    def read(self, file: str) -> dict:
+        path = self._existing(file)
+        c = load_collection(path)
+        return {
+            "file": file, "name": path.stem, "version": self._version(path),
+            "defaults": c.defaults,
+            "apis": [{"index": i, "raw": raw, "error": err}
+                     for i, (raw, err) in enumerate(zip(c.raw_apis, c.api_errors))],
+            "file_error": c.file_error,
+        }
+
+    # -- writing ---------------------------------------------------------
+    def _write(self, path: Path, text: str) -> str:
+        fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".tmp-", suffix=".part")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return self._version(path)
+
+    def _create_new(self, file: str, text: str) -> str:
+        path = self._path(file)
+        if path.exists():
+            raise StoreError(f"collection '{file}' already exists")
+        self._write(path, text)
+        return file
+
+    def create(self, name: str) -> str:
+        slug = _slug(name)
+        if not slug:
+            raise StoreError("collection name is empty")
+        return self._create_new(slug + ".yaml", "defaults: {}\napis: []\n")
+
+    def write_new(self, file: str, text: str) -> str:
+        return self._create_new(file, text)
+
+    def _load_doc(self, path: Path):
+        text = path.read_text()
+        try:
+            if path.suffix.lower() == ".json":
+                data = json.loads(text)
+            else:
+                data = _yaml().load(text)
+        except (ValueError, YAMLError) as e:
+            raise StoreError(f"could not parse '{path.name}': {e}") from None
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise StoreError(f"could not parse '{path.name}': top level must be a mapping")
+        return data
+
+    def _dump(self, path: Path, data) -> str:
+        if path.suffix.lower() == ".json":
+            return json.dumps(data, indent=2) + "\n"
+        buf = io.StringIO()
+        _yaml().dump(data, buf)
+        return buf.getvalue()
+
+    @staticmethod
+    def _apis(data) -> list:
+        apis = data.get("apis")
+        if apis is None:
+            apis = CommentedSeq() if isinstance(data, CommentedMap) else []
+            data["apis"] = apis
+        if not isinstance(apis, list):
+            raise StoreError("apis must be a list")
+        return apis
+
+    @staticmethod
+    def _defaults(data) -> dict:
+        defaults = data.get("defaults")
+        if defaults is None:
+            defaults = CommentedMap() if isinstance(data, CommentedMap) else {}
+            data["defaults"] = defaults
+        if not isinstance(defaults, dict):
+            raise StoreError("defaults must be a mapping")
+        return defaults
+
+    def save_api(self, file: str, index: int | None, raw: dict, version: str,
+                 force: bool = False) -> str:
+        path = self._existing(file)
+        self._check(path, version, force)
+        data = self._load_doc(path)
+        apis = self._apis(data)
+        if index is not None and not 0 <= index < len(apis):
+            raise StoreError("api index out of range")
+        c = load_collection(path)
+        others = [a.name for i, a in enumerate(c.apis) if a is not None and i != index]
+        validate_api_entry(raw, c.defaults, self.root, other_names=others)
+        if index is None:
+            apis.append(raw)
+        elif isinstance(apis[index], dict):
+            _sync(apis[index], raw)
+        else:
+            apis[index] = raw
+        return self._write(path, self._dump(path, data))
+
+    def delete_api(self, file: str, index: int, version: str, force: bool = False) -> str:
+        path = self._existing(file)
+        self._check(path, version, force)
+        data = self._load_doc(path)
+        apis = self._apis(data)
+        if not 0 <= index < len(apis):
+            raise StoreError("api index out of range")
+        del apis[index]
+        return self._write(path, self._dump(path, data))
+
+    def save_defaults(self, file: str, defaults: dict, version: str,
+                      force: bool = False) -> str:
+        path = self._existing(file)
+        self._check(path, version, force)
+        validate_defaults(defaults)
+        data = self._load_doc(path)
+        _sync(self._defaults(data), defaults)
+        return self._write(path, self._dump(path, data))
