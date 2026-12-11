@@ -62,7 +62,11 @@ Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop butto
   from Postman this session → the shell `loadtool ui` was started from. Run is disabled
   while a needed variable is missing. After a restart, **Load Postman environment**
   fills them in again from a Postman environment export (only variables the collection
-  uses are kept).
+  uses are kept). It can't restore values that came from the collection export itself:
+  the Postman collection's own variables (its `variable` block) or the `AUTH_TOKEN*`
+  variables made from tokens written literally into it (auth or secret-looking query
+  parameters). Export those in the shell before starting `loadtool ui`, or type them in
+  the panel.
 - **Import Postman** takes a Collection v2.1 export (and optionally an environment) and
   shows a preview before writing a **new** collection file. Folders are flattened into
   names, `{{var}}` becomes `${VAR}` (values go to memory, not the file), a URL prefix
@@ -73,11 +77,20 @@ Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop butto
   non-JSON bodies (form-data, urlencoded, file, GraphQL, raw text), unsupported methods
   (e.g. OPTIONS), and requests without a URL; other auth types (basic, …) are dropped;
   pre-request and test scripts are ignored (the preview shows how many).
+  An imported (or new) collection has no `blocked_hosts` of its own. Keep your production
+  hosts in `~/.config/loadtool/config.yaml` so they're refused for every collection:
+
+  ```yaml
+  blocked_hosts: ["api.example.com", "*.prod.example.com"]
+  ```
 - **Runs:** one at a time. Run plans first and shows the same confirmation as the CLI
   (targets, request counts, warnings). A target in `blocked_hosts` needs a deliberate
-  "I really mean to load-test …" tick. The Runs tab shows progress, a Stop button, k6's
-  live charts, the report (same numbers as the CLI), and past runs from `results/`.
-  Closing or reloading the tab doesn't stop a run.
+  "I really mean to load-test …" tick. If the targets changed between that dialog and
+  the start (say, the file was edited), the run isn't started and the dialog opens again.
+  The Runs tab shows progress, a Stop button, k6's live charts, the report (same numbers
+  as the CLI), and past runs from `results/`. If k6 itself fails (e.g. exits with an
+  error), the run shows as failed / "k6 failed" and k6's own output is in the terminal
+  running `loadtool ui`. Closing or reloading the tab doesn't stop a run.
 - **Security:** the server listens on 127.0.0.1 only and every request needs the random
   key from the printed URL (it's set as a cookie on first load). Other websites you
   have open can't drive it; anyone who can run commands as you on this machine can.
@@ -170,6 +183,8 @@ over 15 minutes (large raw files).
 for very short runs).
 
 k6 is told not to record request URLs, so a token inside a URL is not written to `raw.json.gz`.
+k6 does print the URL of a failing request (query string included) in its warnings on the
+terminal, so a token in a URL can show up there — and in any terminal log you keep.
 
 ## Exit codes
 
