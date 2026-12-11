@@ -98,11 +98,11 @@ Stop it with Ctrl-C (a run in progress is stopped the same way as the Stop butto
 ### Import from cURL
 
 Turns one curl command into an API in the open collection. In Chrome DevTools → Network,
-right-click the request → **Copy → Copy as cURL (bash)** (Firefox's "Copy as cURL" works
-too), then click **Import cURL**, paste, and press **Preview**. The preview shows the
-method, URL, headers, warnings and a name you can change. **Add to collection** opens it in
-the editor as a new, unsaved API; it's written to the collection file only when you press
-**Save** (with the usual checks).
+right-click the request → **Copy → Copy as cURL** (on Windows Chrome shows two; use
+**Copy as cURL (bash)**; Firefox's "Copy as cURL" works too), then click **Import cURL**,
+paste, and press **Preview**. The preview shows the method, URL, headers, warnings and a
+name you can change. **Add to collection** opens it in the editor as a new, unsaved API;
+it's written to the collection file only when you press **Save** (with the usual checks).
 
 - **Understood:** the URL (positional or `--url`), `-X/--request`, `-H/--header`,
   `-I/--head`, `-d/--data/--data-raw/--data-binary/--data-ascii`, `--json`, `-G/--get`
@@ -112,18 +112,32 @@ the editor as a new, unsaved API; it's written to the collection file only when 
 - **Secrets:** values of headers whose name contains `authorization`, `token`, `api-key` /
   `api_key` / `apikey`, `secret` or `cookie` (any case), and of such query parameters, are
   replaced by `${AUTH_TOKEN}`, `${AUTH_TOKEN_2}`, … The values are kept in the server's
-  memory like the other variables — never in the file. A new variable never takes a name
-  any collection already uses or this session already holds; a value the session already
-  holds under an `AUTH_TOKEN…` name reuses that name.
+  memory like the other variables — never in the file. They're stored when you press
+  **Preview** (not Save), and stay for this session even if you cancel. A new variable
+  never takes a name any collection already uses, this session already holds, or the shell
+  that started `loadtool ui` defines; a value the session already holds under an
+  `AUTH_TOKEN…` name reuses that name. (Postman import follows the same naming rule.)
+- **Variables in the command:** `$VAR` and `${VAR}` (outside single quotes) become the
+  loadtool variable `${VAR}`, so `-H "Authorization: $RIDER_TOKEN"` uses the variable instead
+  of freezing the text `$RIDER_TOKEN` as a secret. Postman-style `{{name}}` (from Postman's
+  code view) becomes `${NAME}`, except loadtool's own placeholders (`{{uuid}}`,
+  `{{timestamp_ms}}`, `{{timestamp_s}}`, `{{random_int:…}}`), which are kept.
+- **JSON body without a `Content-Type` header:** `Content-Type: application/json` is added
+  (listed as a warning).
 - **URL:** when it starts with the collection's `base_url`, it's saved relative (`/v1/...`).
   The suggested name comes from the path (`/v1.0/rider/orders/active-task` →
   `rider_orders_active_task`), with `_2`, `_3` if the collection already has it.
 - **Not importable** (the preview shows why): `-F/--form`, `--data-urlencode`, `@file` data,
-  non-JSON bodies, more than one URL. `-u/--user` (basic auth) is imported without the auth,
-  with a warning.
+  non-JSON bodies, more than one URL, and commands with curly quotes (`’ “`, from a chat or
+  document — copy from a code block or plain text instead). `-u/--user` (basic auth) is
+  imported without the auth, with a warning.
+- **Shell operators:** an unquoted `|`, `>`, `>>`, `<`, `;`, `&&`, `||` or `&` written as a
+  separate word ends the command; the rest (e.g. `| jq .`) is ignored with a warning.
 - **Ignored, listed as warnings:** `--compressed`, `-k`, `-L`, `-s/-S/-v/-i`,
   `--http1.1/--http2`, options like `-m/--max-time`, `--connect-timeout`, `-o`, `-w`,
-  `--retry`, `-x/--proxy`, `-c/--cookie-jar`, `--resolve`, and unknown options.
+  `--retry`, `-x/--proxy`, `-c/--cookie-jar`, `--resolve`, and unknown options. An unknown
+  option that takes a value (`--foo bar`) leaves its value behind as an extra word, which
+  may give a "more than one URL" error — remove that option and try again.
 - Windows' **Copy as cURL (cmd)** (`^` escapes) isn't supported — use the bash variant.
   Secrets written literally inside a JSON body aren't detected (same as Postman import).
 

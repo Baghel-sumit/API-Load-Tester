@@ -1330,7 +1330,7 @@
     input.addEventListener('input', () => { if (data) clearPreview(); showErr(''); });
 
     const m = modal('Import cURL', [
-      el('div', { class: 'help', text: 'Paste one curl command, e.g. Chrome DevTools → Network → right-click a request → Copy → Copy as cURL (bash). Secret header/query values become in-memory variables.' }),
+      el('div', { class: 'help', text: 'Paste one curl command, e.g. Chrome DevTools → Network → right-click a request → Copy → Copy as cURL (on Windows: Copy as cURL (bash)). Secret header/query values become in-memory variables when you press Preview.' }),
       input, err, preview,
     ], [
       { label: 'Cancel', value: null },
