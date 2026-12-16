@@ -1,0 +1,81 @@
+# Imported from Postman collection 'New Collection'. Variable values are not stored in this file.
+defaults: {}
+apis:
+- name: rider_profile
+  method: GET
+  url: ${REMOTE_URL}/v1.0/rider/profile
+  headers:
+    authorization: ${BEARER_TOKEN}
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+- name: deletion_request
+  method: POST
+  url: ${REMOTE_URL}/v1.0/rider/account/deletion-request
+  headers:
+    authorization: ${BEARER_TOKEN}
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+  body:
+    reason_code: other
+    reason_text: defaulter rider
+- name: cancel_deletion_request
+  method: POST
+  url: ${LOCAL_BASE_URL}/v1.0/rider/account/deletion-request/cancel
+  headers:
+    authorization: ${BEARER_TOKEN}
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+  body: {}
+- name: password_verify
+  method: POST
+  url: ${LOCAL_BASE_URL}/v1.0/rider/auth/password/verify
+  headers:
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+    content-type: application/json
+  body:
+    mobile: '7217316227'
+    otp: '5667'
+    device_id: e1868f16058be328
+    device_manufacturer: Google
+    device_model: sdk_gphone64_arm64
+    sdk_version: '37'
+    android_version: '17'
+    selected_language: en
+    app_name: com.rindventures.pidge
+- name: check_identity
+  method: POST
+  url: ${REMOTE_URL}/v1.0/rider/auth/self-onboarding/check-identity
+  headers:
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+    content-type: application/json
+  body:
+    mobile: '7217316227'
+    aadhaar_number: '234567890123'
+    country: IN
+- name: signup_onboarding
+  method: POST
+  url: ${REMOTE_URL}/v1.0/rider/auth/self-onboarding/signup
+  headers:
+    deviceid: e1868f16058be328
+    buildnumber: '123'
+    platform: android
+    content-type: application/json
+  body:
+    full_name: Test Rider
+    mobile: '+917217316227'
+    aadhaar_number: '234567890123'
+    date_of_birth: '1995-04-12'
+    city_id: 1
+    area_id: 2
+    owns_vehicle: true
+    vehicle_type: 2W
+    country: IN
+    entry_point: LOGIN_SCREEN
+    device_id: e1868f16058be328

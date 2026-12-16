@@ -22,6 +22,6 @@ apis:
     method: GET
     url: /v1.0/rider/orders/active-task
     headers:
-      Authorization: "${RIDER_TOKEN}"
+      Authorization: "laskdfj"
     timeout: 10s
     expect_status: [200]
